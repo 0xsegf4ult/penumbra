@@ -5,6 +5,16 @@
 #include <cmath>
 #include <format>
 
+// Matrix conventions (contracts also noted in transform.hpp / quaternion.hpp):
+// - Storage is row-major: m[i] is ROW i, column j is m[*][j].
+// - Row-vector convention: v' = v * M (row vector on the left). Row i of the
+//   3x3 linear part is the image of axis i; translation lives in row 3
+//   (m[3][0..2]); A * B applies A first: v * (A * B) == (v * A) * B.
+// - Right-handed world: +X right, +Y up, -Z forward (vector_world_*).
+// - Clip/NDC depth is [0, 1] (see make_ortho): z = (z_view + near) / (near - far).
+// - The memory layout matches a column-vector column-major (glm) matrix, so
+//   glm/ImGuizmo matrices can be consumed as-is.
+
 namespace penumbra 
 {
 
@@ -140,7 +150,7 @@ public:
 			{
 				(mat[1][0] * mat[2][1] - mat[2][0] * mat[1][1]),
 				(mat[2][0] * mat[0][1] - mat[0][0] * mat[2][1]),
-				(mat[0][0] - mat[1][1] - mat[1][0] * mat[0][1])
+				(mat[0][0] * mat[1][1] - mat[0][1] * mat[1][0])
 			} * invd
 		};
 	}
@@ -248,7 +258,7 @@ public:
 		Vector<T, 3> r2_xzy{r2.x, r2.z, r2.y};
 		Vector<T, 3> r3_yxz{r3.y, r3.x, r3.z};
 		Vector<T, 3> r2_yxw{r2.y, r2.x, r2.w};
-		Vector<T, 3> r1_zyx{r2.z, r2.y, r2.x};
+		Vector<T, 3> r1_zyx{r1.z, r1.y, r1.x};
 		Vector<T, 3> r3_yxw{r3.y, r3.x, r3.w};
 		Vector<T, 3> r2_xwy{r2.x, r2.w, r2.y};
 		Vector<T, 3> r3_xwy{r3.x, r3.w, r3.y};
@@ -284,20 +294,20 @@ public:
 		};
 	}
 
-	static constexpr auto make_ortho(float left, float right, float bottom, float top, float near, float far) noexcept
+	static constexpr auto make_ortho(T left, T right, T bottom, T top, T near, T far) noexcept
 	{
-		const float wp = right + left;
-		const float wn = right - left;
-		const float hp = bottom + top;
-		const float hn = bottom - top;
-		const float f = 1.0f / (near - far);
+		const T wp = right + left;
+		const T wn = right - left;
+		const T hp = bottom + top;
+		const T hn = bottom - top;
+		const T f = T(1.0) / (near - far);
 
 		return Matrix<T, 4, 4>
 		{
-			Vector<T, 4>::basis(0) * 2.0f / wn,
-			Vector<T, 4>::basis(1) * 2.0f / hn,
+			Vector<T, 4>::basis(0) * T(2.0) / wn,
+			Vector<T, 4>::basis(1) * T(2.0) / hn,
 			Vector<T, 4>::basis(2) * f,
-			Vector<T, 4>{-wp / wn, -hp / hn, near * f, 1.0f}
+			Vector<T, 4>{-wp / wn, -hp / hn, near * f, T(1.0)}
 		};
 	}
 
@@ -350,7 +360,7 @@ constexpr auto operator+(const Matrix<T, M, N>& m) noexcept
 template <typename T, size_t M, size_t N>
 constexpr auto operator-(const Matrix<T, M, N>& m) noexcept
 {
-	return Matrix<T, M, N>{-m.as_vector()};
+	return Matrix<T, M, N>{-m.as_vectors()};
 }
 
 template <typename T, typename U, size_t M, size_t N>

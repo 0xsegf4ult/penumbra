@@ -367,10 +367,13 @@ void Editor::create_rendertarget()
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_COLOR_ATTACHMENT
 	});
 	framebuffer = gpu_texture_view_descriptor(framebuffer_tex, {.format = GPU_FORMAT_BGRA8_SRGB});
+	gpu_set_texture_debug_name(framebuffer_tex, "editor_framebuffer");
 
-	auto cmd = gpu_record_commands(GPU_QUEUE_GRAPHICS);
+	auto cmd = gpu_record_commands(renderer_utility_allocator());
+	gpu_push_label(cmd, "editor framebuffer init");
 	gpu_texture_layout_transition(cmd, framebuffer_tex, GPU_STAGE_NONE, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
-	gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
+	gpu_pop_label(cmd);
+	renderer_utility_submit(cmd);
 }
 
 void Editor::update_main_camera()

@@ -3,6 +3,7 @@
 #include <penumbra/vfs.hpp>
 #include <penumbra/types.hpp>
 
+#include <array>
 #include <expected>
 #include <string>
 #include <vector>

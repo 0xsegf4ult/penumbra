@@ -43,21 +43,11 @@ public:
 	template <typename U>
 	static constexpr auto from_euler(const Vector<U, 3>& euler) noexcept
 	{
-		const auto cy = std::cos(T(euler.x) * T(0.5));
-                const auto sy = std::sin(T(euler.x) * T(0.5));
-                const auto cp = std::cos(T(euler.y) * T(0.5));
-                const auto sp = std::sin(T(euler.y) * T(0.5));
-                const auto cr = std::cos(T(euler.z) * T(0.5));
-                const auto sr = std::sin(T(euler.z) * T(0.5));
-
-                return basic_quat<T>{Vector<T, 4>
-                {
-                        sr * cp * cy - cr * sp * sy,
-                        cr * sp * cy + sr * cp * sy,
-                        cr * cp * sy - sr * sp * cy,
-                        cr * cp * cy + sr * sp * sy
-                }};
-        }
+		const auto qx = from_axis_angle(Vector<U, 3>{U(1), U(0), U(0)}, euler.x);
+		const auto qy = from_axis_angle(Vector<U, 3>{U(0), U(1), U(0)}, euler.y);
+		const auto qz = from_axis_angle(Vector<U, 3>{U(0), U(0), U(1)}, euler.z);
+		return qz * qy * qx;
+	}
 
 	static constexpr auto slerp(const basic_quat<T>& begin, const basic_quat<T>& target, T a)
         {

@@ -5,6 +5,7 @@
 #include <penumbra/log.hpp>
 
 #include "vk_util.hpp"
+#include "diagnostics.hpp"
 
 #include <volk.h>
 #include <vulkan/vk_enum_string_helper.h>
@@ -55,25 +56,32 @@ constexpr static size_t max_shader_stages = 2;
 constexpr static size_t max_color_attachments = 8;
 constexpr static u32 max_timestamps = 256;
 
-struct CMDBuf_Info
+struct CB_Signal
 {
-	VkCommandBuffer handle;
-	u64 timeline;
+	GPUSemaphore object{0u};
+	u64 value{0};
+	GPUStage stage{};
 };
 
-struct CommandPool
+struct GPUCommandBufferData
 {
-	VkCommandPool handle;
+	VkCommandBuffer handle;
 
-	static struct pq_compare_cmdbuf_t
-	{
-		bool operator()(const CMDBuf_Info& lhs, const CMDBuf_Info& rhs)
-		{
-			return lhs.timeline < rhs.timeline;
-		}
-	} pq_compare_cmdbuf;
-	std::priority_queue<CMDBuf_Info, std::vector<CMDBuf_Info>, pq_compare_cmdbuf_t> buffers;
-};	
+	GPUPipeline bound_pipe{0u};
+
+	CB_Signal wait_signal{};
+	CB_Signal emit_signal{};
+
+	char label[64]{};
+};
+
+struct GPUCommandAllocatorData
+{
+	GPUQueue queue{GPU_QUEUE_INVALID};
+	VkCommandPool pool{VK_NULL_HANDLE};
+	u32 bump{0u};
+	std::vector<GPUCommandBufferData> records;
+};
 
 struct QueueData
 {
@@ -82,7 +90,6 @@ struct QueueData
 	u64 timeline{0u};
 
 	u32 family;
-	std::vector<CommandPool> cmd_pools;
 
 	bool alias{false};
 };
@@ -147,6 +154,17 @@ struct GPUTextureData
 	std::vector<ImageViewInfo> views;
 };
 
+struct GPUPipelineData
+{
+	VkPipeline handle;
+	VkPipelineLayout layout;
+	VkDescriptorSetLayout pdsl;
+	u32 cbuffer_size;
+	u32 pconst_stage;
+	u32 pconst_size;
+	bool is_compute;
+};
+
 struct gpu_context_t
 {
 	VkInstance instance;
@@ -160,6 +178,10 @@ struct gpu_context_t
 	std::vector<GPUBuffer> buffers;
 	std::vector<GPUTextureData> textures;
 	std::vector<VkSampler> samplers;
+	std::vector<GPUPipelineData> pipelines;
+
+	std::vector<GPUCommandAllocatorData> command_allocators;
+	std::vector<u32> free_command_allocators;
 
 	VkDescriptorSetLayout empty_descriptor_layout;	
 	VkDescriptorSetLayout bindless_descriptor_layout;
@@ -180,6 +202,7 @@ struct gpu_context_t
 	std::vector<GPUTexture> swapchain_textures;
 	u32 current_swapchain_index;
 	bool swapchain_dirty;
+	u32 acquire_timeouts{0u};
 
 	GPUProperties props;
 
@@ -189,6 +212,43 @@ struct gpu_context_t
 };
 
 static gpu_context_t* gpu_context = nullptr;
+
+static void copy_debug_string(char* dst, size_t dst_size, std::string_view src)
+{
+	const size_t len = std::min(src.size(), dst_size - 1);
+	std::memcpy(dst, src.data(), len);
+	dst[len] = '\0';
+}
+
+static void set_object_name(u64 handle, VkObjectType type, std::string_view name)
+{
+	if(!vkSetDebugUtilsObjectNameEXT || !handle)
+		return;
+
+	char buf[128];
+	copy_debug_string(buf, sizeof(buf), name);
+
+	const VkDebugUtilsObjectNameInfoEXT name_info
+	{
+		.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT,
+		.pNext = nullptr,
+		.objectType = type,
+		.objectHandle = handle,
+		.pObjectName = buf
+	};
+	vkSetDebugUtilsObjectNameEXT(gpu_context->device, &name_info);
+}
+
+static void gpu_check_result(VkResult result, std::string_view func)
+{
+	if(result == VK_SUCCESS)
+		return;
+
+	if(result == VK_ERROR_DEVICE_LOST)
+		gpu_diag_report(std::format("{} returned VK_ERROR_DEVICE_LOST", func));
+
+	panic(std::format("gpu: {} failed: {}", func, string_VkResult(result)));
+}
 
 static std::vector<VkDeviceQueueCreateInfo> vulkan_device_create_queues()
 {
@@ -291,25 +351,15 @@ static void vulkan_device_setup_queues()
 		.pNext = &sem_type
 	};
 
+	u32 queue_index = 0;
 	for(auto& queue: gpu_context->queue_data)
 	{
 		vkGetDeviceQueue(gpu_context->device, queue.family, 0, &queue.handle);
+		set_object_name(std::bit_cast<u64>(queue.handle), VK_OBJECT_TYPE_QUEUE, gpu_diag_queue_name(GPUQueue(queue_index + 1)));
+		queue_index++;
+
 		vkCreateSemaphore(gpu_context->device, &sem_ci, nullptr, &queue.semaphore);
 		queue.timeline = 0;
-
-		queue.cmd_pools.resize(std::thread::hardware_concurrency());
-		for(auto& cpool : queue.cmd_pools)
-		{
-			const VkCommandPoolCreateInfo cpool_ci
-			{
-				.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-				.pNext = nullptr,
-				.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-				.queueFamilyIndex = queue.family
-			};
-
-			vkCreateCommandPool(gpu_context->device, &cpool_ci, nullptr, &cpool.handle);
-		}
 	}
 }	
 
@@ -731,6 +781,8 @@ static void vulkan_setup_descriptor_heaps()
 
 bool gpu_init()
 {
+	gpu_diagnostics_init();
+
 	gpu_context = new gpu_context_t();
 
 	if(!vulkan_context_init())
@@ -759,8 +811,7 @@ bool gpu_init()
 	};
 
 	auto query_result = vkCreateQueryPool(gpu_context->device, &query_ci, nullptr, &gpu_context->timestamp_pool);
-	if(query_result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateQueryPool failed: {}", string_VkResult(query_result)));
+	gpu_check_result(query_result, "vkCreateQueryPool");
 	
 	gpu_create_texture
 	({
@@ -768,14 +819,19 @@ bool gpu_init()
 		.format = GPU_FORMAT_RGBA8_UNORM,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
+	set_object_name(std::bit_cast<u64>(gpu_context->textures[0].handle), VK_OBJECT_TYPE_IMAGE, "null_texture");
 
 	gpu_context->default_texture_view = gpu_texture_view_descriptor(GPUTexture{0u}, {.format = GPU_FORMAT_RGBA8_UNORM});
 	gpu_context->default_rwtexture_view = gpu_rwtexture_view_descriptor(GPUTexture{0u}, {.format = GPU_FORMAT_RGBA8_UNORM});
 
-	auto cmd = gpu_record_commands(GPU_QUEUE_GRAPHICS);
+	auto internal_alloc = gpu_create_command_allocator(GPU_QUEUE_GRAPHICS);
+	auto cmd = gpu_record_commands(internal_alloc);
+	gpu_push_label(cmd, "gpu init");
 	gpu_texture_layout_transition(cmd, GPUTexture{0u}, GPU_STAGE_NONE, GPU_STAGE_ALL, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
+	gpu_pop_label(cmd);
 	auto sync = gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
 	gpu_wait_queue(GPU_QUEUE_GRAPHICS, sync);
+	gpu_destroy_command_allocator(internal_alloc);
 
 	gpu_create_sampler
 	({
@@ -794,6 +850,8 @@ static void gpu_cleanup_swapchain();
 
 void gpu_shutdown()
 {
+	gpu_diagnostics_shutdown();
+
 	if(gpu_context->swapchain != VK_NULL_HANDLE)
 	{
 		gpu_cleanup_swapchain();
@@ -819,11 +877,14 @@ void gpu_shutdown()
 
 	vkDestroyQueryPool(gpu_context->device, gpu_context->timestamp_pool, nullptr);
 
+	for(auto& allocator : gpu_context->command_allocators)
+	{
+		if(allocator.pool)
+			vkDestroyCommandPool(gpu_context->device, allocator.pool, nullptr);
+	}
+
 	for(auto& queue : gpu_context->queue_data)
 	{
-		for(auto& pool : queue.cmd_pools)
-			vkDestroyCommandPool(gpu_context->device, pool.handle, nullptr);
-
 		vkDestroySemaphore(gpu_context->device, queue.semaphore, nullptr);
 	}
 
@@ -892,8 +953,7 @@ GPUPointer gpu_allocate_memory(size_t size, GPUMemoryHeap heap, GPUBufferUsage u
 
 	VkBuffer buf;
 	auto status = vkCreateBuffer(gpu_context->device, &buffer_ci, nullptr, &buf);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateBuffer failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkCreateBuffer");
 
 	VkMemoryRequirements2 mem_req
 	{
@@ -933,12 +993,10 @@ GPUPointer gpu_allocate_memory(size_t size, GPUMemoryHeap heap, GPUBufferUsage u
 
 	VkDeviceMemory mem;
 	status = vkAllocateMemory(gpu_context->device, &alloc_chain, nullptr, &mem);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkAllocateMemory failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkAllocateMemory");
 
 	status = vkBindBufferMemory(gpu_context->device, buf, mem, 0);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkBindBufferMemory failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkBindBufferMemory");
 
 	TracyAllocN(mem, size, heap_names[heap]);
 
@@ -1032,12 +1090,10 @@ GPUTexture gpu_create_texture(const GPUTextureDesc& desc)
 	};
 
 	auto status = vkGetPhysicalDeviceImageFormatProperties2(gpu_context->phys_device, &format_info, &format_props);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkGetPhysicalDeviceImageFormatProperties2 failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkGetPhysicalDeviceImageFormatProperties2");
 
 	status = vkCreateImage(gpu_context->device, &image_ci, nullptr, &handle);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateImage failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkCreateImage");
 
 	VkMemoryRequirements mem_req{};
 	vkGetImageMemoryRequirements(gpu_context->device, handle, &mem_req);
@@ -1058,14 +1114,12 @@ GPUTexture gpu_create_texture(const GPUTextureDesc& desc)
 	};
 
 	status = vkAllocateMemory(gpu_context->device, &alloc, nullptr, &memory);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkAllocateMemory failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkAllocateMemory");
 
 	TracyAllocN(memory, alloc.allocationSize, heap_names[GPU_MEMORY_PRIVATE]);
 
 	status = vkBindImageMemory(gpu_context->device, handle, memory, 0);
-	if(status != VK_SUCCESS)
-		panic(std::format("gpu: vkBindImageMemory failed: {}", string_VkResult(status)));
+	gpu_check_result(status, "vkBindImageMemory");
 
 	gpu_context->textures.push_back(GPUTextureData{handle, memory, desc.dim, desc.format});
 	return GPUTexture{static_cast<u32>(gpu_context->textures.size() - 1)};
@@ -1123,8 +1177,7 @@ static VkImageView get_or_create_image_view(GPUTextureData& tex, const GPUViewDe
 
 	VkImageView view;
 	auto result = vkCreateImageView(gpu_context->device, &view_ci, nullptr, &view);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateImageView failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateImageView");
 
 	tex.views.push_back({view, desc});
 
@@ -1220,8 +1273,7 @@ GPUSampler gpu_create_sampler(const GPUSamplerDesc& desc)
 
 	VkSampler sampler;
 	auto result = vkCreateSampler(gpu_context->device, &sampler_ci, nullptr, &sampler);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateSampler failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateSampler");
 
 	const VkDescriptorImageInfo info
 	{
@@ -1255,15 +1307,94 @@ void gpu_free_descriptor(GPUTextureDescriptor descriptor)
 	heap.free(descriptor.handle);	
 }	
 
-GPUCommandBuffer gpu_record_commands(GPUQueue queue)
+static GPUCommandAllocatorData& allocator_data(GPUCommandAllocator alloc)
+{
+	assert(alloc);
+	assert(alloc <= gpu_context->command_allocators.size());
+
+	auto& data = gpu_context->command_allocators[alloc - 1];
+	assert(data.pool && "command allocator destroyed");
+	return data;
+}
+
+static GPUCommandBufferData& cmd_data(GPUCommandBuffer cmd)
+{
+	auto& allocator = allocator_data(cmd >> 16);
+
+	const u32 offset = cmd & 0xFFFFu;
+	assert(offset < allocator.records.size());
+	return allocator.records[offset];
+}
+
+GPUCommandAllocator gpu_create_command_allocator(GPUQueue queue)
+{
+	assert(queue > GPU_QUEUE_INVALID);
+
+	u32 index;
+	if(!gpu_context->free_command_allocators.empty())
+	{
+		index = gpu_context->free_command_allocators.back();
+		gpu_context->free_command_allocators.pop_back();
+	}
+	else
+	{
+		assert(gpu_context->command_allocators.size() < 0x10000u && "command allocator limit reached");
+		index = static_cast<u32>(gpu_context->command_allocators.size());
+		gpu_context->command_allocators.emplace_back();
+	}
+
+	auto& allocator = gpu_context->command_allocators[index];
+
+	const VkCommandPoolCreateInfo pool_ci
+	{
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.pNext = nullptr,
+		.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+		.queueFamilyIndex = gpu_context->queue_data[queue - 1].family
+	};
+
+	auto result = vkCreateCommandPool(gpu_context->device, &pool_ci, nullptr, &allocator.pool);
+	gpu_check_result(result, "vkCreateCommandPool");
+
+	allocator.queue = queue;
+	allocator.bump = 0u;
+	allocator.records.clear();
+
+	return static_cast<GPUCommandAllocator>(index + 1);
+}
+
+void gpu_destroy_command_allocator(GPUCommandAllocator alloc)
+{
+	if(!alloc || alloc > gpu_context->command_allocators.size())
+		return;
+
+	auto& allocator = gpu_context->command_allocators[alloc - 1];
+	if(!allocator.pool)
+		return;
+
+	vkDestroyCommandPool(gpu_context->device, allocator.pool, nullptr);
+	allocator = {};
+	gpu_context->free_command_allocators.push_back(alloc - 1);
+}
+
+void gpu_reset_command_allocator(GPUCommandAllocator alloc)
+{
+	auto& allocator = allocator_data(alloc);
+
+	auto result = vkResetCommandPool(gpu_context->device, allocator.pool, 0);
+	gpu_check_result(result, "vkResetCommandPool");
+
+	allocator.bump = 0u;
+}
+
+GPUCommandBuffer gpu_record_commands(GPUCommandAllocator alloc)
 {
 	ZoneScoped;
-	assert(queue > GPU_QUEUE_INVALID);
-	auto& qd = gpu_context->queue_data[queue - 1];
-	auto thread = 0u; //FIXME 
+	gpu_diag_check_stalls();
 
-	auto& cpool = qd.cmd_pools[thread];
-			
+	auto& allocator = allocator_data(alloc);
+	assert(allocator.bump <= 0xFFFFu && "command allocator offset overflow");
+
 	const VkCommandBufferBeginInfo begin_info
 	{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -1272,50 +1403,46 @@ GPUCommandBuffer gpu_record_commands(GPUQueue queue)
 		.pInheritanceInfo = nullptr
 	};
 
-	VkCommandBuffer cmd;
-
-	if(!cpool.buffers.empty())
+	if(allocator.bump == allocator.records.size())
 	{
-		auto& cb_info = cpool.buffers.top();
-
-		u64 qtime = 0;
-		vkGetSemaphoreCounterValue(gpu_context->device, qd.semaphore, &qtime);
-		if(qtime >= cb_info.timeline)
+		const VkCommandBufferAllocateInfo alloc_info
 		{
-			cmd = cb_info.handle;
-			cpool.buffers.pop();
+			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+			.pNext = nullptr,
+			.commandPool = allocator.pool,
+			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+			.commandBufferCount = 1
+		};
 
-			vkBeginCommandBuffer(cmd, &begin_info);
-			return {thread, nullptr, std::bit_cast<u64>(cmd)};
-		}
+		VkCommandBuffer cbuf;
+		auto result = vkAllocateCommandBuffers(gpu_context->device, &alloc_info, &cbuf);
+		gpu_check_result(result, "vkAllocateCommandBuffers");
+
+		allocator.records.push_back({cbuf});
 	}
 
-	const VkCommandBufferAllocateInfo alloc_info
-	{
-		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-		.pNext = nullptr,
-		.commandPool = cpool.handle,
-		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-		.commandBufferCount = 1
-	};
-	auto result = vkAllocateCommandBuffers(gpu_context->device, &alloc_info, &cmd);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkAllocateCommandBuffers failed: {}", string_VkResult(result)));
+	auto& record = allocator.records[allocator.bump];
+	record = {record.handle};
 
-	result = vkBeginCommandBuffer(cmd, &begin_info);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkBeginCommandBuffer failed: {}", string_VkResult(result)));
+	auto result = vkBeginCommandBuffer(record.handle, &begin_info);
+	gpu_check_result(result, "vkBeginCommandBuffer");
 
-	return {thread, nullptr, std::bit_cast<u64>(cmd), {}, {}};
+	const GPUCommandBuffer cmd = (alloc << 16) | allocator.bump;
+	allocator.bump++;
+	return cmd;
 }
 
-u64 gpu_submit(GPUQueue queue, GPUCommandBuffer& cmd)
+u64 gpu_submit(GPUQueue queue, GPUCommandBuffer cmd)
 {
 	ZoneScoped;
 	assert(queue > GPU_QUEUE_INVALID);
+	gpu_diag_check_stalls();
 
-	cmd.bound_pipe = nullptr;
-	VkCommandBuffer cbuf = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto& record = cmd_data(cmd);
+	auto& allocator = allocator_data(cmd >> 16);
+	assert(allocator.queue == queue && "command buffer was recorded on a different queue");
+
+	VkCommandBuffer cbuf = record.handle;
 	vkEndCommandBuffer(cbuf);
 
 	auto& qd = gpu_context->queue_data[queue - 1];
@@ -1336,30 +1463,30 @@ u64 gpu_submit(GPUQueue queue, GPUCommandBuffer& cmd)
 		.deviceIndex = 0
 	};
 
-	if(cmd.wait_signal.object)
+	if(record.wait_signal.object)
 	{
 		assert(ws_count < 2 && "This command buffer is waiting on too many signals");
 		wait_signals[ws_count++] =
 		{
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
 			.pNext = nullptr,
-			.semaphore = gpu_context->semaphores[cmd.wait_signal.object - 1],
-			.value = cmd.wait_signal.value,
-			.stageMask = gpu_stage_to_vk(cmd.wait_signal.stage),
+			.semaphore = gpu_context->semaphores[record.wait_signal.object - 1],
+			.value = record.wait_signal.value,
+			.stageMask = gpu_stage_to_vk(record.wait_signal.stage),
 			.deviceIndex = 0
 		};
 	}
 
-	if(cmd.emit_signal.object)
+	if(record.emit_signal.object)
 	{
 		assert(es_count < 2 && "This command buffer is emitting too many signals");
 		emit_signals[es_count++] =
 		{
 			.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
 			.pNext = nullptr,
-			.semaphore = gpu_context->semaphores[cmd.emit_signal.object - 1],
-			.value = cmd.emit_signal.value,
-			.stageMask = gpu_stage_to_vk(cmd.emit_signal.stage),
+			.semaphore = gpu_context->semaphores[record.emit_signal.object - 1],
+			.value = record.emit_signal.value,
+			.stageMask = gpu_stage_to_vk(record.emit_signal.stage),
 			.deviceIndex = 0
 		};
 	}
@@ -1386,14 +1513,13 @@ u64 gpu_submit(GPUQueue queue, GPUCommandBuffer& cmd)
 	};
 
 	auto result = vkQueueSubmit2(qd.handle, 1u, &batch, nullptr);
-        if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkQueueSubmit2 failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkQueueSubmit2");
 
-	qd.cmd_pools[cmd.thread].buffers.push({cbuf, qd.timeline});
+	gpu_diag_record_submit(queue, qd.timeline, record.label);
 	return qd.timeline;
 }
 
-bool gpu_wait_queue(GPUQueue queue, u64 timeline)
+void gpu_wait_queue(GPUQueue queue, u64 timeline)
 {
 	ZoneScoped;
 	assert(queue > GPU_QUEUE_INVALID);
@@ -1412,22 +1538,102 @@ bool gpu_wait_queue(GPUQueue queue, u64 timeline)
 	if(result == VK_TIMEOUT)
 	{
 		u64 g_val = 0;
-		vkGetSemaphoreCounterValue(gpu_context->device, gpu_context->queue_data[queue - 1].semaphore, &g_val);
-		log::error("gpu: vkWaitSemaphores timed out waiting for signal {:#x}, queue is {:#x}", timeline, g_val);
-		return false;
+		gpu_diag_queue_watermark(queue, g_val);
+		gpu_diag_report(std::format("{} queue wait timed out: timeline {:#x} not reached (queue completed {:#x})",
+			gpu_diag_queue_name(queue), timeline, g_val));
 	}
-	else if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkWaitSemaphores failed: {}", string_VkResult(result)));
 
-	return true;
+	gpu_check_result(result, "vkWaitSemaphores");
+}
+
+bool gpu_diag_queue_watermark(GPUQueue queue, u64& out)
+{
+	if(!gpu_context || !gpu_context->device || queue <= GPU_QUEUE_INVALID || queue > GPU_QUEUE_TRANSFER)
+		return false;
+
+	auto result = vkGetSemaphoreCounterValue(gpu_context->device, gpu_context->queue_data[queue - 1].semaphore, &out);
+	return result == VK_SUCCESS;
 }
 
 void gpu_wait_idle()
 {
 	ZoneScoped;
 	auto result = vkDeviceWaitIdle(gpu_context->device);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkDeviceWaitIdle failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkDeviceWaitIdle");
+}
+
+void gpu_push_label(GPUCommandBuffer cmd, std::string_view name)
+{
+	auto& record = cmd_data(cmd);
+
+	if(!record.label[0])
+		copy_debug_string(record.label, sizeof(record.label), name);
+
+	if(!vkCmdBeginDebugUtilsLabelEXT)
+		return;
+
+	char buf[128];
+	copy_debug_string(buf, sizeof(buf), name);
+
+	const VkDebugUtilsLabelEXT label
+	{
+		.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+		.pNext = nullptr,
+		.pLabelName = buf,
+		.color = {0.2f, 0.6f, 1.0f, 1.0f}
+	};
+	vkCmdBeginDebugUtilsLabelEXT(record.handle, &label);
+}
+
+void gpu_pop_label(GPUCommandBuffer cmd)
+{
+	if(!vkCmdEndDebugUtilsLabelEXT)
+		return;
+
+	vkCmdEndDebugUtilsLabelEXT(cmd_data(cmd).handle);
+}
+
+void gpu_insert_label(GPUCommandBuffer cmd, std::string_view name)
+{
+	if(!vkCmdInsertDebugUtilsLabelEXT)
+		return;
+
+	char buf[128];
+	copy_debug_string(buf, sizeof(buf), name);
+
+	const VkDebugUtilsLabelEXT label
+	{
+		.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+		.pNext = nullptr,
+		.pLabelName = buf,
+		.color = {0.2f, 0.6f, 1.0f, 1.0f}
+	};
+	vkCmdInsertDebugUtilsLabelEXT(cmd_data(cmd).handle, &label);
+}
+
+void gpu_set_texture_debug_name(GPUTexture tex, std::string_view name)
+{
+	assert(tex < gpu_context->textures.size());
+	set_object_name(std::bit_cast<u64>(gpu_context->textures[tex].handle), VK_OBJECT_TYPE_IMAGE, name);
+}
+
+void gpu_set_pipeline_debug_name(GPUPipeline pipe, std::string_view name)
+{
+	assert(pipe);
+	assert(pipe <= gpu_context->pipelines.size());
+	set_object_name(std::bit_cast<u64>(gpu_context->pipelines[pipe - 1].handle), VK_OBJECT_TYPE_PIPELINE, name);
+}
+
+void gpu_set_semaphore_debug_name(GPUSemaphore sem, std::string_view name)
+{
+	assert(sem);
+	set_object_name(std::bit_cast<u64>(gpu_context->semaphores[sem - 1]), VK_OBJECT_TYPE_SEMAPHORE, name);
+}
+
+void gpu_set_queue_debug_name(GPUQueue queue, std::string_view name)
+{
+	assert(queue > GPU_QUEUE_INVALID);
+	set_object_name(std::bit_cast<u64>(gpu_context->queue_data[queue - 1].handle), VK_OBJECT_TYPE_QUEUE, name);
 }
 
 GPUSemaphore gpu_create_semaphore(u64 initial_value, GPUSemaphoreType type)
@@ -1451,8 +1657,7 @@ GPUSemaphore gpu_create_semaphore(u64 initial_value, GPUSemaphoreType type)
 
 	VkSemaphore sem;
 	auto result = vkCreateSemaphore(gpu_context->device, &sem_ci, nullptr, &sem);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateSemaphore failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateSemaphore");
 
 	gpu_context->semaphores.push_back(sem);
 	return GPUSemaphore{static_cast<u32>(gpu_context->semaphores.size())};
@@ -1470,8 +1675,7 @@ u64 gpu_semaphore_read_counter(GPUSemaphore sem)
 	
 	u64 val = 0;
 	auto result = vkGetSemaphoreCounterValue(gpu_context->device, gpu_context->semaphores[sem - 1], &val);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkGetSemaphoreCounterValue failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkGetSemaphoreCounterValue");
 
 	return val;
 }
@@ -1498,8 +1702,7 @@ static VkDescriptorSetLayout shader_create_push_descriptor_set(const ShaderIR::C
 
 	VkDescriptorSetLayout dsl;
 	auto result = vkCreateDescriptorSetLayout(gpu_context->device, &dsl_ci, nullptr, &dsl);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateDescriptorSetLayout failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateDescriptorSetLayout");
 
 	return dsl;
 }
@@ -1541,10 +1744,15 @@ static std::pair<VkPipelineLayout, u64> shader_create_pipeline_layout(const Shad
 
 	VkPipelineLayout layout;
 	auto result = vkCreatePipelineLayout(gpu_context->device, &layout_ci, nullptr, &layout);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreatePipelineLayout failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreatePipelineLayout");
 
 	return {layout, pdsl_handle};
+}
+
+static GPUPipeline alloc_pipeline(const GPUPipelineData& data)
+{
+	gpu_context->pipelines.push_back(data);
+	return GPUPipeline{static_cast<u32>(gpu_context->pipelines.size())};
 }
 
 GPUPipeline gpu_create_compute_pipeline(const ShaderIR& shader)
@@ -1582,19 +1790,18 @@ GPUPipeline gpu_create_compute_pipeline(const ShaderIR& shader)
 
 	VkPipeline pipe;
 	auto result = vkCreateComputePipelines(gpu_context->device, nullptr, 1u, &pipeline_ci, nullptr, &pipe);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateComputePipelines failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateComputePipelines");
 
-	return
-	{
-		std::bit_cast<u64>(pipe),
-		std::bit_cast<u64>(layout),
-		pdsl_handle,
+	return alloc_pipeline
+	({
+		pipe,
+		layout,
+		std::bit_cast<VkDescriptorSetLayout>(pdsl_handle),
 		static_cast<u32>(shader.cbuffer.size),
 		static_cast<u32>(shader_stage_to_vk_flags(GPUStage{shader.pconst.stage_flags})),
 		static_cast<u32>(shader.pconst.size),
 		true
-	};
+	});
 }
 
 static GPUPipeline internal_create_graphics_pipeline(const ShaderIR& shader, const GPURasterDesc& raster, bool is_mesh)
@@ -1779,31 +1986,39 @@ static GPUPipeline internal_create_graphics_pipeline(const ShaderIR& shader, con
 
 	VkPipeline pipe;
 	auto result = vkCreateGraphicsPipelines(gpu_context->device, nullptr, 1u, &pipeline_ci, nullptr, &pipe);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateGraphicsPipelines failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateGraphicsPipelines");
 
-	return
-	{
-		std::bit_cast<u64>(pipe),
-		std::bit_cast<u64>(layout),
-		pdsl_handle,
+	return alloc_pipeline
+	({
+		pipe,
+		layout,
+		std::bit_cast<VkDescriptorSetLayout>(pdsl_handle),
 		static_cast<u32>(shader.cbuffer.size),
 		static_cast<u32>(shader_stage_to_vk_flags(GPUStage{shader.pconst.stage_flags})),
 		static_cast<u32>(shader.pconst.size),
 		false
-	};
+	});
 }
 
-void gpu_destroy_pipeline(GPUPipeline& pipe)
+void gpu_destroy_pipeline(GPUPipeline pipe)
 {
-	vkDestroyPipeline(gpu_context->device, std::bit_cast<VkPipeline>(pipe.pso), nullptr);
-	vkDestroyPipelineLayout(gpu_context->device, std::bit_cast<VkPipelineLayout>(pipe.layout), nullptr);
+	if(!pipe || pipe > gpu_context->pipelines.size())
+		return;
 
-	if(pipe.pdsl_handle)
-		vkDestroyDescriptorSetLayout(gpu_context->device, std::bit_cast<VkDescriptorSetLayout>(pipe.pdsl_handle), nullptr);
+	auto& data = gpu_context->pipelines[pipe - 1];
+	if(!data.handle)
+		return;
+
+	vkDestroyPipeline(gpu_context->device, data.handle, nullptr);
+	vkDestroyPipelineLayout(gpu_context->device, data.layout, nullptr);
+
+	if(data.pdsl)
+		vkDestroyDescriptorSetLayout(gpu_context->device, data.pdsl, nullptr);
+
+	data = {};
 }
 
-void gpu_mem_copy(const GPUCommandBuffer& cmd, const GPUPointer& src, const GPUPointer& dst, size_t size)
+void gpu_mem_copy(GPUCommandBuffer cmd, const GPUPointer& src, const GPUPointer& dst, size_t size)
 {
 	assert(src.handle);
 	assert(dst.handle);
@@ -1819,7 +2034,7 @@ void gpu_mem_copy(const GPUCommandBuffer& cmd, const GPUPointer& src, const GPUP
 		.size = size
 	};
 
-	vkCmdCopyBuffer(std::bit_cast<VkCommandBuffer>(cmd.handle), src_buffer.handle, dst_buffer.handle, 1, &region);
+	vkCmdCopyBuffer(cmd_data(cmd).handle, src_buffer.handle, dst_buffer.handle, 1, &region);
 }
 
 GPUPipeline gpu_create_graphics_pipeline(const ShaderIR& shader, const GPURasterDesc& raster)
@@ -1832,16 +2047,16 @@ GPUPipeline gpu_create_mesh_pipeline(const ShaderIR& shader, const GPURasterDesc
 	return internal_create_graphics_pipeline(shader, raster, true);
 }
 
-void gpu_mem_clear(const GPUCommandBuffer& cmd, const GPUPointer& dst, size_t size)
+void gpu_mem_clear(GPUCommandBuffer cmd, const GPUPointer& dst, size_t size)
 {
 	assert(dst.handle);
 	auto& dst_buffer = gpu_context->buffers[dst.handle - 1];
 	assert(dst.offset + size <= dst_buffer.size);
 	
-	vkCmdFillBuffer(std::bit_cast<VkCommandBuffer>(cmd.handle), dst_buffer.handle, dst.offset, size, 0);
+	vkCmdFillBuffer(cmd_data(cmd).handle, dst_buffer.handle, dst.offset, size, 0);
 }
 
-void gpu_copy_to_texture(const GPUCommandBuffer& cmd, const GPUPointer& src, GPUTexture dst, u32 mips, u32 layers)
+void gpu_copy_to_texture(GPUCommandBuffer cmd, const GPUPointer& src, GPUTexture dst, u32 mips, u32 layers)
 {
 	assert(src.handle);
 	auto& buffer = gpu_context->buffers[src.handle - 1];
@@ -1875,7 +2090,7 @@ void gpu_copy_to_texture(const GPUCommandBuffer& cmd, const GPUPointer& src, GPU
 
 		vkCmdCopyBufferToImage
 		(
-			std::bit_cast<VkCommandBuffer>(cmd.handle),
+			cmd_data(cmd).handle,
 			buffer.handle,
 			texture.handle,
 			VK_IMAGE_LAYOUT_GENERAL,
@@ -1885,7 +2100,7 @@ void gpu_copy_to_texture(const GPUCommandBuffer& cmd, const GPUPointer& src, GPU
 	}
 }
 
-void gpu_copy_from_texture(const GPUCommandBuffer& cmd, GPUTexture src, const GPUPointer& dst, u32 mips, u32 layers)
+void gpu_copy_from_texture(GPUCommandBuffer cmd, GPUTexture src, const GPUPointer& dst, u32 mips, u32 layers)
 {
 	assert(dst.handle);
 	auto& buffer = gpu_context->buffers[dst.handle - 1];
@@ -1918,7 +2133,7 @@ void gpu_copy_from_texture(const GPUCommandBuffer& cmd, GPUTexture src, const GP
 
 		vkCmdCopyImageToBuffer
 		(
-			std::bit_cast<VkCommandBuffer>(cmd.handle),
+			cmd_data(cmd).handle,
 			texture.handle,
 			VK_IMAGE_LAYOUT_GENERAL,
 			buffer.handle,
@@ -1928,7 +2143,7 @@ void gpu_copy_from_texture(const GPUCommandBuffer& cmd, GPUTexture src, const GP
 	}
 }
 
-void gpu_barrier(const GPUCommandBuffer& cmd, GPUStage src, GPUStage dst, GPUHazard hazards)
+void gpu_barrier(GPUCommandBuffer cmd, GPUStage src, GPUStage dst, GPUHazard hazards)
 {
 	VkMemoryBarrier2 barrier;
 	barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
@@ -1970,10 +2185,10 @@ void gpu_barrier(const GPUCommandBuffer& cmd, GPUStage src, GPUStage dst, GPUHaz
 		.pImageMemoryBarriers = nullptr
 	};
 	
-	vkCmdPipelineBarrier2(std::bit_cast<VkCommandBuffer>(cmd.handle), &dep);
+	vkCmdPipelineBarrier2(cmd_data(cmd).handle, &dep);
 }
 
-void gpu_texture_layout_transition(const GPUCommandBuffer& cmd, GPUTexture tex, GPUStage src_stage, GPUStage dst_stage, GPUTextureLayout src_layout, GPUTextureLayout dst_layout, GPUQueue src_queue, GPUQueue dst_queue)
+void gpu_texture_layout_transition(GPUCommandBuffer cmd, GPUTexture tex, GPUStage src_stage, GPUStage dst_stage, GPUTextureLayout src_layout, GPUTextureLayout dst_layout, GPUQueue src_queue, GPUQueue dst_queue)
 {
 	auto& texture = gpu_context->textures[tex];
 
@@ -2028,13 +2243,14 @@ void gpu_texture_layout_transition(const GPUCommandBuffer& cmd, GPUTexture tex, 
 		.pImageMemoryBarriers = &barrier
 	};
 
-	vkCmdPipelineBarrier2(std::bit_cast<VkCommandBuffer>(cmd.handle), &dep);
+	vkCmdPipelineBarrier2(cmd_data(cmd).handle, &dep);
 }
 
-void gpu_wait_signal(GPUCommandBuffer& cmd, GPUStage dst_stage, GPUSemaphore sem, u64 timeline)
+void gpu_wait_signal(GPUCommandBuffer cmd, GPUStage dst_stage, GPUSemaphore sem, u64 timeline)
 {
-	assert(!cmd.wait_signal.object && "Command buffer already waiting on signal");
-	cmd.wait_signal =
+	auto& record = cmd_data(cmd);
+	assert(!record.wait_signal.object && "Command buffer already waiting on signal");
+	record.wait_signal =
 	{
 		sem,
 		timeline,
@@ -2042,11 +2258,12 @@ void gpu_wait_signal(GPUCommandBuffer& cmd, GPUStage dst_stage, GPUSemaphore sem
 	};
 }
 
-void gpu_emit_signal(GPUCommandBuffer& cmd, GPUStage src_stage, GPUSemaphore sem, u64 timeline)
+void gpu_emit_signal(GPUCommandBuffer cmd, GPUStage src_stage, GPUSemaphore sem, u64 timeline)
 {
 	assert(sem);
-	assert(!cmd.emit_signal.object && "Command buffer already emitting signal");
-	cmd.emit_signal =
+	auto& record = cmd_data(cmd);
+	assert(!record.emit_signal.object && "Command buffer already emitting signal");
+	record.emit_signal =
 	{
 		sem,
 		timeline, 
@@ -2054,7 +2271,7 @@ void gpu_emit_signal(GPUCommandBuffer& cmd, GPUStage src_stage, GPUSemaphore sem
 	};
 }
 
-void gpu_reset_timestamps(const GPUCommandBuffer& cmd, u32 first, u32 count)
+void gpu_reset_timestamps(GPUCommandBuffer cmd, u32 first, u32 count)
 {
 	assert(first + count < max_timestamps);
 
@@ -2065,17 +2282,17 @@ void gpu_reset_timestamps(const GPUCommandBuffer& cmd, u32 first, u32 count)
 	if(end <= first)
 		return;
 
-	vkCmdResetQueryPool(std::bit_cast<VkCommandBuffer>(cmd.handle), gpu_context->timestamp_pool, first, (u32)(end - first));
+	vkCmdResetQueryPool(cmd_data(cmd).handle, gpu_context->timestamp_pool, first, (u32)(end - first));
 }
 
-void gpu_write_timestamp(const GPUCommandBuffer& cmd, GPUTimestamp slot, GPUStage stage)
+void gpu_write_timestamp(GPUCommandBuffer cmd, GPUTimestamp slot, GPUStage stage)
 {
 	assert(slot < max_timestamps);
 
 	auto stage_flags = gpu_stage_to_vk(stage);
 	assert(stage_flags && "gpu_write_timestamp requires a nonzero stage");
 
-	vkCmdWriteTimestamp2(std::bit_cast<VkCommandBuffer>(cmd.handle), stage_flags, gpu_context->timestamp_pool, slot);
+	vkCmdWriteTimestamp2(cmd_data(cmd).handle, stage_flags, gpu_context->timestamp_pool, slot);
 }
 
 bool gpu_read_timestamp(GPUTimestamp slot, u64& ns)
@@ -2089,29 +2306,70 @@ bool gpu_read_timestamp(GPUTimestamp slot, u64& ns)
 	auto result = vkGetQueryPoolResults(gpu_context->device, gpu_context->timestamp_pool, slot, 1u, sizeof(u64), &ticks, sizeof(u64), VK_QUERY_RESULT_64_BIT);
 	if(result == VK_NOT_READY)
 		return false;
-	else if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkGetQueryPoolResults failed: {}", string_VkResult(result)));
+
+	gpu_check_result(result, "vkGetQueryPoolResults");
 
 	ticks &= gpu_context->timestamp_mask;
 	ns = static_cast<u64>(static_cast<double>(ticks) * static_cast<double>(gpu_context->timestamp_period));
 	return true;
 }
 
-void gpu_set_pipeline(GPUCommandBuffer& cmd, GPUPipeline& pipe)
+bool gpu_read_timestamp(GPUTimestamp slot, u64& ns, u32& available)
 {
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
-	cmd.bound_pipe = &pipe;
+	assert(slot < max_timestamps);
+	available = 0;
 
-	auto bindpoint = pipe.is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
-	vkCmdBindPipeline(cb, bindpoint, std::bit_cast<VkPipeline>(pipe.pso));
+	if(!gpu_context->timestamp_mask)
+		return true;
 
-	vkCmdBindDescriptorSets(cb, bindpoint, std::bit_cast<VkPipelineLayout>(pipe.layout), 1u, 1u, &gpu_context->bindless_descriptor_set, 0u, nullptr);
+	std::array<u64, 2> data{};
+	auto result = vkGetQueryPoolResults(gpu_context->device, gpu_context->timestamp_pool, slot, 1u,
+		sizeof(data), data.data(), sizeof(data), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+
+	if(result == VK_NOT_READY)
+		return true;
+
+	if(result != VK_SUCCESS)
+		return false;
+
+	available = static_cast<u32>(data[1]);
+	if(available)
+	{
+		const u64 ticks = data[0] & gpu_context->timestamp_mask;
+		ns = static_cast<u64>(static_cast<double>(ticks) * static_cast<double>(gpu_context->timestamp_period));
+	}
+
+	return true;
 }
 
-void gpu_set_depth_stencil_state(const GPUCommandBuffer& cmd, const GPUDepthStencilDesc& state)
+void gpu_set_pipeline(GPUCommandBuffer cmd, GPUPipeline pipe)
 {
-	assert(cmd.bound_pipe);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto& record = cmd_data(cmd);
+	auto cb = record.handle;
+	record.bound_pipe = pipe;
+
+	assert(pipe);
+	assert(pipe <= gpu_context->pipelines.size());
+	auto& data = gpu_context->pipelines[pipe - 1];
+
+	auto bindpoint = data.is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
+	vkCmdBindPipeline(cb, bindpoint, data.handle);
+
+	vkCmdBindDescriptorSets(cb, bindpoint, data.layout, 1u, 1u, &gpu_context->bindless_descriptor_set, 0u, nullptr);
+}
+
+static const GPUPipelineData& bound_pipeline(GPUCommandBuffer cmd)
+{
+	const GPUPipeline bound = cmd_data(cmd).bound_pipe;
+	assert(bound);
+	assert(bound <= gpu_context->pipelines.size());
+	return gpu_context->pipelines[bound - 1];
+}
+
+void gpu_set_depth_stencil_state(GPUCommandBuffer cmd, const GPUDepthStencilDesc& state)
+{
+	assert(cmd_data(cmd).bound_pipe);
+	auto cb = cmd_data(cmd).handle;
 
 	vkCmdSetDepthCompareOp(cb, compare_op_to_vk(state.depth_test));
         vkCmdSetDepthTestEnable(cb, state.depth_mode > 0);
@@ -2119,10 +2377,10 @@ void gpu_set_depth_stencil_state(const GPUCommandBuffer& cmd, const GPUDepthSten
         vkCmdSetDepthClampEnableEXT(cb, (state.depth_mode & GPU_DEPTH_CLAMP) ? true : false);
 }
 
-void gpu_write_cbuffer_descriptor(const GPUCommandBuffer& cmd, const GPUPointer& cbuffer)
+void gpu_write_cbuffer_descriptor(GPUCommandBuffer cmd, const GPUPointer& cbuffer)
 {
-	assert(cmd.bound_pipe);
-	assert(cmd.bound_pipe->pdsl_handle);
+	const auto& pipe = bound_pipeline(cmd);
+	assert(pipe.pdsl);
 	assert(cbuffer.handle);
 
 	const VkDescriptorBufferInfo cbuffer_info
@@ -2146,39 +2404,39 @@ void gpu_write_cbuffer_descriptor(const GPUCommandBuffer& cmd, const GPUPointer&
 		.pTexelBufferView = nullptr
 	};
 
-	auto bindpoint = cmd.bound_pipe->is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
-	vkCmdPushDescriptorSet(std::bit_cast<VkCommandBuffer>(cmd.handle), bindpoint, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), 0u, 1u, &ds_write);
+	auto bindpoint = pipe.is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
+	vkCmdPushDescriptorSet(cmd_data(cmd).handle, bindpoint, pipe.layout, 0u, 1u, &ds_write);
 }	
 
-void gpu_dispatch(const GPUCommandBuffer& cmd, void* data, uvec3 dim)
+void gpu_dispatch(GPUCommandBuffer cmd, void* data, uvec3 dim)
 {
-	assert(cmd.bound_pipe);
-	assert(cmd.bound_pipe->is_compute);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	const auto& pipe = bound_pipeline(cmd);
+	assert(pipe.is_compute);
+	auto cb = cmd_data(cmd).handle;
    
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDispatch(cb, dim.x, dim.y, dim.z);
 }
 
-void gpu_dispatch_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& dim)
+void gpu_dispatch_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim)
 {
-	assert(cmd.bound_pipe);
-	assert(cmd.bound_pipe->is_compute);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	const auto& pipe = bound_pipeline(cmd);
+	assert(pipe.is_compute);
+	auto cb = cmd_data(cmd).handle;
 	assert(dim.handle);	
 	auto& buffer = gpu_context->buffers[dim.handle - 1];
 	assert(dim.offset < buffer.size);
 
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 
 	vkCmdDispatchIndirect(cb, buffer.handle, dim.offset);
 }
 
-void gpu_begin_renderpass(const GPUCommandBuffer& cmd, const GPURenderPassDesc& rp)
+void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp)
 {
 	std::array<VkRenderingAttachmentInfo, max_color_attachments> attachments;
 	u32 att_count = 0;
@@ -2277,7 +2535,7 @@ void gpu_begin_renderpass(const GPUCommandBuffer& cmd, const GPURenderPassDesc& 
 		.pStencilAttachment = nullptr
 	};
 
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto cb = cmd_data(cmd).handle;
 
 	vkCmdBeginRendering(cb, &render_info);
 
@@ -2300,13 +2558,13 @@ void gpu_begin_renderpass(const GPUCommandBuffer& cmd, const GPURenderPassDesc& 
 	vkCmdSetDepthClampEnableEXT(cb, false);
 }
 
-void gpu_end_renderpass(const GPUCommandBuffer& cmd)
+void gpu_end_renderpass(GPUCommandBuffer cmd)
 {
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto cb = cmd_data(cmd).handle;
 	vkCmdEndRendering(cb);
 }
 
-void gpu_set_scissor(const GPUCommandBuffer& cmd, uvec4 scissor)
+void gpu_set_scissor(GPUCommandBuffer cmd, uvec4 scissor)
 {
 	VkRect2D vkscissor
 	{
@@ -2317,94 +2575,94 @@ void gpu_set_scissor(const GPUCommandBuffer& cmd, uvec4 scissor)
 		{scissor.z, scissor.w}
 	};
 
-	vkCmdSetScissor(std::bit_cast<VkCommandBuffer>(cmd.handle), 0u, 1u, &vkscissor);
+	vkCmdSetScissor(cmd_data(cmd).handle, 0u, 1u, &vkscissor);
 }
 
-void gpu_set_cullmode(const GPUCommandBuffer& cmd, GPUCullMode mode)
+void gpu_set_cullmode(GPUCommandBuffer cmd, GPUCullMode mode)
 {
-	vkCmdSetCullMode(std::bit_cast<VkCommandBuffer>(cmd.handle), raster_cullmode_to_vk(mode)); 
+	vkCmdSetCullMode(cmd_data(cmd).handle, raster_cullmode_to_vk(mode)); 
 }
 
-void gpu_bind_index_buffer(const GPUCommandBuffer& cmd, const GPUPointer& ibuf, GPUIndexType type)
+void gpu_bind_index_buffer(GPUCommandBuffer cmd, const GPUPointer& ibuf, GPUIndexType type)
 {
 	assert(ibuf.handle);
 	auto& buffer = gpu_context->buffers[ibuf.handle - 1];
 	assert(ibuf.offset < buffer.size);
 
-	vkCmdBindIndexBuffer(std::bit_cast<VkCommandBuffer>(cmd.handle), buffer.handle, ibuf.offset, index_type_to_vk(type));	
+	vkCmdBindIndexBuffer(cmd_data(cmd).handle, buffer.handle, ibuf.offset, index_type_to_vk(type));	
 }
 
-void gpu_draw(const GPUCommandBuffer& cmd, void* data, u32 vertex_count, u32 instance_count, u32 base_vertex, u32 base_instance)
+void gpu_draw(GPUCommandBuffer cmd, void* data, u32 vertex_count, u32 instance_count, u32 base_vertex, u32 base_instance)
 {
-	assert(cmd.bound_pipe);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	const auto& pipe = bound_pipeline(cmd);
+	auto cb = cmd_data(cmd).handle;
 
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDraw(cb, vertex_count, instance_count, base_vertex, base_instance);
 }
 
-void gpu_draw_indexed(const GPUCommandBuffer& cmd, void* data, u32 index_count, u32 instance_count, u32 base_index, u32 base_vertex, u32 base_instance)
+void gpu_draw_indexed(GPUCommandBuffer cmd, void* data, u32 index_count, u32 instance_count, u32 base_index, u32 base_vertex, u32 base_instance)
 {
-	assert(cmd.bound_pipe);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	const auto& pipe = bound_pipeline(cmd);
+	auto cb = cmd_data(cmd).handle;
 
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDrawIndexed(cb, index_count, instance_count, base_index, base_vertex, base_instance);
 }
 
-void gpu_draw_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& commands, u32 draw_count)
+void gpu_draw_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, u32 draw_count)
 {
-	assert(cmd.bound_pipe);
+	const auto& pipe = bound_pipeline(cmd);
 	assert(commands.handle);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto cb = cmd_data(cmd).handle;
 	auto& commands_buffer = gpu_context->buffers[commands.handle - 1];
 	assert(commands.offset + (draw_count * sizeof(GPUIndirectCommand)) <= commands_buffer.size);
 
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDrawIndirect(cb, commands_buffer.handle, commands.offset, draw_count, sizeof(GPUIndirectCommand));
 }
 
-void gpu_draw_indexed_indirect_count(const GPUCommandBuffer& cmd, void* data, const GPUPointer& commands, const GPUPointer& draw_count, u32 max_draw_count)
+void gpu_draw_indexed_indirect_count(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, const GPUPointer& draw_count, u32 max_draw_count)
 {
-	assert(cmd.bound_pipe);
+	const auto& pipe = bound_pipeline(cmd);
 	assert(commands.handle);
 	assert(draw_count.handle);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto cb = cmd_data(cmd).handle;
 	auto& commands_buffer = gpu_context->buffers[commands.handle - 1];
 	auto& draw_count_buffer = gpu_context->buffers[draw_count.handle - 1];
 	assert(commands.offset + (max_draw_count * sizeof(GPUIndexedIndirectCommand)) <= commands_buffer.size);
 	assert(draw_count.offset + sizeof(u32) <= draw_count_buffer.size);
 
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDrawIndexedIndirectCount(cb, commands_buffer.handle, commands.offset, draw_count_buffer.handle, draw_count.offset, max_draw_count, sizeof(GPUIndexedIndirectCommand));
 }
 
-void gpu_dispatch_mesh(const GPUCommandBuffer& cmd, void* data, uvec3 dim)
+void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, uvec3 dim)
 {
-	assert(cmd.bound_pipe);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	const auto& pipe = bound_pipeline(cmd);
+	auto cb = cmd_data(cmd).handle;
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDrawMeshTasksEXT(cb, dim.x, dim.y, dim.z);
 }
 
-void gpu_dispatch_mesh_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& dim, u32 draw_count)
+void gpu_dispatch_mesh_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim, u32 draw_count)
 {
-	assert(cmd.bound_pipe);
+	const auto& pipe = bound_pipeline(cmd);
 	assert(dim.handle);
-	auto cb = std::bit_cast<VkCommandBuffer>(cmd.handle);
+	auto cb = cmd_data(cmd).handle;
 	auto& dim_buffer = gpu_context->buffers[dim.handle - 1];
-	if(data && cmd.bound_pipe->pconst_size)
-		vkCmdPushConstants(cb, std::bit_cast<VkPipelineLayout>(cmd.bound_pipe->layout), cmd.bound_pipe->pconst_stage, 0, cmd.bound_pipe->pconst_size, data);
+	if(data && pipe.pconst_size)
+		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
 	vkCmdDrawMeshTasksIndirectEXT(cb, dim_buffer.handle, dim.offset, draw_count, sizeof(uvec3)); 
 }
@@ -2493,8 +2751,7 @@ static void gpu_create_swapchain()
 	};
 
 	auto result = vkCreateSwapchainKHR(gpu_context->device, &swapchain_ci, nullptr, &gpu_context->swapchain);
-	if(result != VK_SUCCESS)
-		panic(std::format("gpu: vkCreateSwapchainKHR failed: {}", string_VkResult(result)));
+	gpu_check_result(result, "vkCreateSwapchainKHR");
 
 	u32 image_count{0};
 	vkGetSwapchainImagesKHR(gpu_context->device, gpu_context->swapchain, &image_count, nullptr);
@@ -2503,10 +2760,12 @@ static void gpu_create_swapchain()
 
 	gpu_context->swapchain_textures.reserve(image_count);
 
+	u32 swap_image_index = 0;
 	for(auto img : swapchain_images)
 	{
 		gpu_context->textures.push_back(GPUTextureData{img, VK_NULL_HANDLE, uvec3{extent.width, extent.height, 1u}, GPU_FORMAT_BGRA8_SRGB});
 		gpu_context->swapchain_textures.push_back(GPUTexture{static_cast<u32>(gpu_context->textures.size() - 1)});
+		set_object_name(std::bit_cast<u64>(img), VK_OBJECT_TYPE_IMAGE, std::format("swapchain[{}]", swap_image_index++));
 	}
 }
 
@@ -2552,6 +2811,7 @@ GPUTexture gpu_swapchain_acquire_next(GPUSemaphore sem)
 		{
 			gpu_context->current_swapchain_index = image_index;
 			gpu_context->swapchain_dirty = (result == VK_SUBOPTIMAL_KHR);
+			gpu_context->acquire_timeouts = 0;
 			break;
 		}
 		else if(result == VK_ERROR_OUT_OF_DATE_KHR)
@@ -2564,10 +2824,12 @@ GPUTexture gpu_swapchain_acquire_next(GPUSemaphore sem)
 		}
 		else if(result == VK_TIMEOUT)
 		{
+			if(++gpu_context->acquire_timeouts >= 3)
+				gpu_diag_report(std::format("swapchain acquire stalled: {} consecutive timeouts (present queue not progressing)", gpu_context->acquire_timeouts));
 			continue;
 		}
 
-		panic(std::format("vkAcquireNextImageKHR returned {}", string_VkResult(result)));
+		gpu_check_result(result, "vkAcquireNextImageKHR");
 	}
 
 	return gpu_context->swapchain_textures[image_index];
@@ -2602,7 +2864,10 @@ void gpu_swapchain_present(GPUQueue queue, GPUSemaphore sem)
 		return;
 	}
 
-	if(result != VK_SUCCESS)
+	if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+		gpu_check_result(result, "vkQueuePresentKHR");
+
+	if(result == VK_SUBOPTIMAL_KHR)
 		log::warn("vkQueuePresentKHR returned {}", string_VkResult(result));
 }
 

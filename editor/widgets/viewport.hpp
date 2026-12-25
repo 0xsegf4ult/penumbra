@@ -38,7 +38,7 @@ public:
 	void on_draw() override;
 private:
 	void transform_gizmo(float root_x, float root_y);
-	void object_picking(GPUCommandBuffer& cmd, visbuffer_data vb_data, u32 frame_index);
+	void object_picking(GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index);
 
 	GPUTextureDescriptor* render_target{nullptr};
 	WorldState* world{nullptr};

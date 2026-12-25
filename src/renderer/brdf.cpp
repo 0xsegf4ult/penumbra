@@ -1,5 +1,6 @@
 #include <renderer/brdf.hpp>
 #include <penumbra/gpu.hpp>
+#include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
 #include <penumbra/log.hpp>
 #include <penumbra/types.hpp>
@@ -16,6 +17,7 @@ GPUTextureDescriptor renderer_brdf_init()
 	{
 		.color_targets = {GPU_FORMAT_RG16_SFLOAT}
 	});
+	gpu_set_pipeline_debug_name(brdflut_pso, "brdflut");
 
 	log::info("renderer: generating BRDF lookup table: 512x512 1024 integration steps");
 	brdflut_tex = gpu_create_texture
@@ -24,9 +26,11 @@ GPUTextureDescriptor renderer_brdf_init()
 		.format = GPU_FORMAT_RG16_SFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_COLOR_ATTACHMENT
 	});
+	gpu_set_texture_debug_name(brdflut_tex, "brdf_lut");
 	auto descriptor = gpu_texture_view_descriptor(brdflut_tex, {.format = GPU_FORMAT_RG16_SFLOAT});
 	
-	auto cmd = gpu_record_commands(GPU_QUEUE_GRAPHICS);
+	auto cmd = gpu_record_commands(renderer_utility_allocator());
+	gpu_push_label(cmd, "brdf init");
 	gpu_texture_layout_transition(cmd, brdflut_tex, GPU_STAGE_NONE, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 
 	gpu_begin_renderpass(cmd,
@@ -39,7 +43,8 @@ GPUTextureDescriptor renderer_brdf_init()
 	gpu_end_renderpass(cmd);
 
 	gpu_barrier(cmd, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_STAGE_COMPUTE);
-	gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
+	gpu_pop_label(cmd);
+	renderer_utility_submit(cmd);
 
 	return descriptor;
 }

@@ -108,7 +108,7 @@ struct Vector : public VectorStorage<T, N>
 
         constexpr Vector& operator=(const T& _x) noexcept
         {
-                Vector(_x, IDX{});
+                *this = Vector(_x, IDX{});
                 return *this;
         }
 

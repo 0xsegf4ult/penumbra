@@ -3,6 +3,9 @@
 #include <penumbra/types.hpp>
 #include <utility>
 
+namespace penumbra
+{
+
 enum resource_type : u8
 {
 	RESOURCE_TYPE_INVALID,
@@ -29,3 +32,4 @@ constexpr u32 resource_get_handle(ResourceID res)
 	return res & 0xFFFFFF;
 }
 
+}

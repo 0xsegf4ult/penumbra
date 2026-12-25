@@ -16,6 +16,8 @@ static GPUPipeline visbuffer_build_pso;
 static GPUPipeline visbuffer_build_alphamask_pso;
 static GPUPipeline visbuffer_visualize_cs;
 static GPUPipeline visbuffer_resolve_cs;
+static GPUPipeline visbuffer_surface_cs;
+static GPUPipeline lighting_resolve_cs;
 static GPUDepthStencilDesc vb_ds_reverse_z;
 
 void renderer_visbuffer_init(visibility_buffer& visbuffer)
@@ -25,15 +27,23 @@ void renderer_visbuffer_init(visibility_buffer& visbuffer)
 		.color_targets = {GPU_FORMAT_R32_UINT},
 		.depth_format = GPU_FORMAT_D32_SFLOAT
 	});
+	gpu_set_pipeline_debug_name(visbuffer_build_pso, "visbuffer_build_opaque");
 
 	visbuffer_build_alphamask_pso = gpu_create_graphics_pipeline(load_shader("shaders/visbuffer_build_alphamask"),
 	{
 		.color_targets = {GPU_FORMAT_R32_UINT},
 		.depth_format = GPU_FORMAT_D32_SFLOAT
 	});
+	gpu_set_pipeline_debug_name(visbuffer_build_alphamask_pso, "visbuffer_build_alphamask");
 
 	visbuffer_visualize_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_visualize"));
+	gpu_set_pipeline_debug_name(visbuffer_visualize_cs, "visbuffer_visualize");
 	visbuffer_resolve_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_resolve"));
+	gpu_set_pipeline_debug_name(visbuffer_resolve_cs, "visbuffer_resolve");
+	visbuffer_surface_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_surface"));
+	gpu_set_pipeline_debug_name(visbuffer_surface_cs, "visbuffer_surface");
+	lighting_resolve_cs = gpu_create_compute_pipeline(load_shader("shaders/lighting_resolve"));
+	gpu_set_pipeline_debug_name(lighting_resolve_cs, "lighting_resolve");
 
 	vb_ds_reverse_z = GPUDepthStencilDesc
 	{
@@ -54,13 +64,15 @@ void renderer_visbuffer_cleanup(visibility_buffer& visbuffer)
 		gpu_free_memory(visbuffer.cbuffer[i]);
 	}
 	
+	gpu_destroy_pipeline(lighting_resolve_cs);
+	gpu_destroy_pipeline(visbuffer_surface_cs);
 	gpu_destroy_pipeline(visbuffer_resolve_cs);
 	gpu_destroy_pipeline(visbuffer_visualize_cs);
 	gpu_destroy_pipeline(visbuffer_build_alphamask_pso);
 	gpu_destroy_pipeline(visbuffer_build_pso);
 }
 
-void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, uvec2 resolution)
+void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer cmd, uvec2 resolution)
 {
 	visbuffer.resolution = resolution;
 	visbuffer.texture = gpu_create_texture
@@ -71,17 +83,60 @@ void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUComma
 	});
 
 	visbuffer.descriptor = gpu_texture_view_descriptor(visbuffer.texture, {.format = GPU_FORMAT_R32_UINT});
+	gpu_set_texture_debug_name(visbuffer.texture, "visbuffer");
 
 	gpu_texture_layout_transition(cmd, visbuffer.texture, GPU_STAGE_NONE, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
+
+	visbuffer.rt_payload0_tex = gpu_create_texture
+	({
+		.dim = uvec3{resolution, 1u},
+		.format = GPU_FORMAT_RGBA8_UNORM,
+		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
+	});
+	visbuffer.rt_payload0 = gpu_rwtexture_view_descriptor(visbuffer.rt_payload0_tex, {.format = GPU_FORMAT_RGBA8_UNORM});
+	gpu_set_texture_debug_name(visbuffer.rt_payload0_tex, "visbuffer_payload0");
+
+	gpu_texture_layout_transition(cmd, visbuffer.rt_payload0_tex, GPU_STAGE_NONE, GPU_STAGE_COMPUTE, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
+
+	visbuffer.rt_payload1_tex = gpu_create_texture
+	({
+		.dim = uvec3{resolution, 1u},
+		.format = GPU_FORMAT_RGB10A2_UNORM,
+		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
+	});
+	visbuffer.rt_payload1 = gpu_rwtexture_view_descriptor(visbuffer.rt_payload1_tex, {.format = GPU_FORMAT_RGB10A2_UNORM});
+	gpu_set_texture_debug_name(visbuffer.rt_payload1_tex, "visbuffer_payload1");
+
+	gpu_texture_layout_transition(cmd, visbuffer.rt_payload1_tex, GPU_STAGE_NONE, GPU_STAGE_COMPUTE, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
+
+	visbuffer.rt_payload2_tex = gpu_create_texture
+	({
+		.dim = uvec3{resolution, 1u},
+		.format = GPU_FORMAT_RGBA8_UNORM,
+		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
+	});
+	visbuffer.rt_payload2 = gpu_rwtexture_view_descriptor(visbuffer.rt_payload2_tex, {.format = GPU_FORMAT_RGBA8_UNORM});
+	gpu_set_texture_debug_name(visbuffer.rt_payload2_tex, "visbuffer_payload2");
+
+	gpu_texture_layout_transition(cmd, visbuffer.rt_payload2_tex, GPU_STAGE_NONE, GPU_STAGE_COMPUTE, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 }
 
 void renderer_visbuffer_cleanup_rendertarget(visibility_buffer& visbuffer)
 {
 	gpu_destroy_texture(visbuffer.texture);
 	gpu_free_descriptor(visbuffer.descriptor);	
+
+	gpu_destroy_texture(visbuffer.rt_payload0_tex);
+	gpu_free_descriptor(visbuffer.rt_payload0);
+
+	gpu_destroy_texture(visbuffer.rt_payload1_tex);
+	gpu_free_descriptor(visbuffer.rt_payload1);
+
+	gpu_destroy_texture(visbuffer.rt_payload2_tex);
+	gpu_free_descriptor(visbuffer.rt_payload2);
 }
 
-void renderer_visbuffer_build(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTexture zbuffer)
+void renderer_visbuffer_build(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTexture zbuffer)
 {
 	render_gpu_pass_begin(cmd, RENDER_GPU_PASS_PREPASS);
 
@@ -152,7 +207,7 @@ void renderer_visbuffer_build(visibility_buffer& visbuffer, GPUCommandBuffer& cm
 	render_gpu_pass_end(cmd, RENDER_GPU_PASS_PREPASS);
 }
 
-void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTextureDescriptor& output)
+void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& output)
 {
 	gpu_set_pipeline(cmd, visbuffer_visualize_cs);
 
@@ -172,7 +227,7 @@ void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer
 	gpu_dispatch(cmd, &shader_data, {(visbuffer.resolution.x + 7u) / 8u, (visbuffer.resolution.y + 7u) / 8u, 1u});
 }
 
-void renderer_visbuffer_resolve(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTextureDescriptor& hdr_output)
+void renderer_visbuffer_resolve(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& hdr_output)
 {
 	gpu_set_pipeline(cmd, visbuffer_resolve_cs);
 	gpu_write_cbuffer_descriptor(cmd, visbuffer.cbuffer[renderer_gfx_frame_index()]);
@@ -198,5 +253,58 @@ void renderer_visbuffer_resolve(visibility_buffer& visbuffer, GPUCommandBuffer& 
 
 	gpu_dispatch(cmd, &shader_data, {(visbuffer.resolution.x + 7u) / 8u, (visbuffer.resolution.y + 7u) / 8u, 1u});
 }	
+
+void renderer_visbuffer_resolve_surfaces(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& hdr_output, GPUTextureDescriptor& depthbuffer)
+{
+	gpu_set_pipeline(cmd, visbuffer_surface_cs);
+	gpu_write_cbuffer_descriptor(cmd, visbuffer.cbuffer[renderer_gfx_frame_index()]);
+
+	struct VBResolveData
+	{
+		GPUDevicePointer instances;
+		GPUDevicePointer objects;
+		GPUDevicePointer materials;
+		GPUDevicePointer clusters;
+		u32 visbuffer;
+		u32 rt_payload0;
+		u32 rt_payload1;
+		u32 rt_payload2;
+	} shader_data;
+
+	auto drawdata = renderer_world_get_drawcall(RENDER_VIEW_DEFAULT, RENDER_BUCKET_DEFAULT);
+
+	shader_data.instances = gpu_host_to_device_pointer(drawdata.instances);
+	shader_data.objects = gpu_host_to_device_pointer(renderer_world_get_objects());
+	shader_data.materials = gpu_host_to_device_pointer(renderer_material_get_storage());
+	shader_data.clusters = gpu_host_to_device_pointer(renderer_geometry_get_storage().cluster);
+	shader_data.visbuffer = visbuffer.descriptor.handle;
+	shader_data.rt_payload0 = visbuffer.rt_payload0.handle;
+	shader_data.rt_payload1 = visbuffer.rt_payload1.handle;
+	shader_data.rt_payload2 = visbuffer.rt_payload2.handle;
+
+	gpu_dispatch(cmd, &shader_data, {(visbuffer.resolution.x + 7u) / 8u, (visbuffer.resolution.y + 7u) / 8u, 1u});
+
+	gpu_barrier(cmd, GPU_STAGE_COMPUTE, GPU_STAGE_COMPUTE);
+
+	gpu_set_pipeline(cmd, lighting_resolve_cs);
+	gpu_write_cbuffer_descriptor(cmd, visbuffer.cbuffer[renderer_gfx_frame_index()]);
+
+	struct LResolveData
+	{
+		u32 rt_payload0;
+		u32 rt_payload1;
+		u32 rt_payload2;
+		u32 depth;
+		u32 output;
+	} lshader_data;
+
+	lshader_data.rt_payload0 = visbuffer.rt_payload0.handle;
+	lshader_data.rt_payload1 = visbuffer.rt_payload1.handle;
+	lshader_data.rt_payload2 = visbuffer.rt_payload2.handle;
+	lshader_data.depth = depthbuffer.handle;
+	lshader_data.output = hdr_output.handle;
+
+	gpu_dispatch(cmd, &lshader_data, {(visbuffer.resolution.x + 7u) / 8u, (visbuffer.resolution.y + 7u) / 8u, 1u});
+}
 
 }

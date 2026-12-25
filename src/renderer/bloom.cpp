@@ -19,7 +19,9 @@ static GPUPipeline bloom_filter_cs;
 void renderer_bloom_init(render_bloom_data& data)
 {
 	bloom_hdrfilter_cs = gpu_create_compute_pipeline(load_shader("shaders/bloom_filterHDR"));
+	gpu_set_pipeline_debug_name(bloom_hdrfilter_cs, "bloom_filterHDR");
 	bloom_filter_cs = gpu_create_compute_pipeline(load_shader("shaders/bloom_filter"));
+	gpu_set_pipeline_debug_name(bloom_filter_cs, "bloom_filter");
 }
 
 void renderer_bloom_cleanup(render_bloom_data& data)
@@ -28,7 +30,7 @@ void renderer_bloom_cleanup(render_bloom_data& data)
 	gpu_destroy_pipeline(bloom_hdrfilter_cs);
 }
 
-void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer& cmd, uvec2 resolution)
+void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer cmd, uvec2 resolution)
 {
 	data.resolution = resolution;
 	data.bloom_mips = std::min(5u, u32(std::log2(std::max(data.resolution.x, data.resolution.y))));
@@ -40,6 +42,7 @@ void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer&
 		.format = GPU_FORMAT_B10GR11_UFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
+	gpu_set_texture_debug_name(data.tmp_quarter_rt_tex, "bloom_tmp");
 	data.tmp_quarter_rt = gpu_texture_view_descriptor(data.tmp_quarter_rt_tex, {.format = GPU_FORMAT_B10GR11_UFLOAT});
 	data.tmp_quarter_rt_rw.resize(data.bloom_mips);
 	for(u8 i = 0; i < data.bloom_mips; i++)
@@ -60,6 +63,7 @@ void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer&
 		.format = GPU_FORMAT_B10GR11_UFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
+	gpu_set_texture_debug_name(data.bloombuffer_tex, "bloombuffer");
 	data.bloombuffer = gpu_texture_view_descriptor(data.bloombuffer_tex, {.format = GPU_FORMAT_B10GR11_UFLOAT});
 	data.bloombuffer_rw.resize(data.bloom_mips);
 	for(u8 i = 0; i < data.bloom_mips; i++)
@@ -90,7 +94,7 @@ void renderer_bloom_cleanup_rendertarget(render_bloom_data& data)
 		gpu_free_descriptor(desc);
 }
 
-void renderer_bloom_process(render_bloom_data& data, GPUCommandBuffer& cmd, GPUTextureDescriptor& input)
+void renderer_bloom_process(render_bloom_data& data, GPUCommandBuffer cmd, GPUTextureDescriptor& input)
 {
 	render_gpu_pass_begin(cmd, RENDER_GPU_PASS_BLOOM);
 

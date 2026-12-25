@@ -134,22 +134,25 @@ struct GPUWorldCounters
 struct render_world
 {
 	u32 object_capacity = 16384u;
-	u32 object_count = 0u;
+	u32 object_high_water = 0u;
 
 	u32 light_capacity = 1024u;
-	u32 light_count = 0u;
+	u32 light_high_water = 0u;
 
 	std::vector<u64> id_alloc_bitmap;
 	std::vector<u64> light_id_alloc_bitmap;
 
-	GPUPointer host_objects;
-	GPUPointer objects;
+	std::vector<u16> object_gens;
+	std::vector<u16> light_gens;
 
-	GPUPointer host_lights;
+	std::vector<render_object_data> cpu_objects;
+	std::vector<render_light_data> cpu_lights;
+
+	GPUPointer objects;
 	GPUPointer lights;
 
-	std::vector<renderObjectID> dirty_objects;
-	std::vector<renderLightID> dirty_lights;
+	std::vector<u32> dirty_objects;
+	std::vector<u32> dirty_lights;
 
 	std::vector<render_object_meta> object_meta;
 
@@ -222,14 +225,17 @@ void renderer_world_init()
 	cvar_register(&ctcull_cv);
 
 	skinning_cs = gpu_create_compute_pipeline(load_shader("shaders/geometry_skinning"));
+	gpu_set_pipeline_debug_name(skinning_cs, "geometry_skinning");
 	vis_phase1_cs = gpu_create_compute_pipeline(load_shader("shaders/vis_phase1"));
+	gpu_set_pipeline_debug_name(vis_phase1_cs, "vis_phase1");
 	vis_phase2_cs = gpu_create_compute_pipeline(load_shader("shaders/vis_phase2"));
+	gpu_set_pipeline_debug_name(vis_phase2_cs, "vis_phase2");
 
-	world->host_objects = gpu_allocate_memory(sizeof(render_object_data) * world->object_capacity, GPU_MEMORY_HOST, GPU_BUFFER_UPLOAD);
 	world->objects = gpu_allocate_memory(sizeof(render_object_data) * world->object_capacity);
-
-	world->host_lights = gpu_allocate_memory(sizeof(render_light_data) * world->light_capacity, GPU_MEMORY_HOST, GPU_BUFFER_UPLOAD);
 	world->lights = gpu_allocate_memory(sizeof(render_light_data) * world->light_capacity);
+
+	world->cpu_objects.resize(world->object_capacity);
+	world->cpu_lights.resize(world->light_capacity);
 
 	world->id_alloc_bitmap.resize(world->object_capacity / 64);
 	for(auto& word : world->id_alloc_bitmap)
@@ -238,6 +244,9 @@ void renderer_world_init()
 	world->light_id_alloc_bitmap.resize(world->light_capacity / 64);
 	for(auto& word : world->light_id_alloc_bitmap)
 		word = ~(0ull);
+
+	world->object_gens.resize(world->object_capacity, 0u);
+	world->light_gens.resize(world->light_capacity, 0u);
 
 	world->object_meta.resize(world->object_capacity);
 }
@@ -264,9 +273,7 @@ void renderer_world_cleanup()
 		renderer_destroy_view(view);
 
 	gpu_free_memory(world->lights);
-	gpu_free_memory(world->host_lights);
 	gpu_free_memory(world->objects);
-	gpu_free_memory(world->host_objects);
 	
 	delete world;
 	
@@ -287,7 +294,6 @@ renderViewID renderer_create_view(const render_view_desc& desc)
 	view.bucket_counters = gpu_allocate_memory(sizeof(u32) * RENDER_BUCKET_COUNT, GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
 	view.indirect_commands = gpu_allocate_memory(sizeof(GPUIndexedIndirectCommand) * view.primitive_capacity, GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
 
-
 	for(int i = 0; i < config::renderer_frames_in_flight; i++)
 	{
 		view.cbuffer[i] = gpu_allocate_memory(sizeof(renderview_cbuffer), GPU_MEMORY_MAPPED, GPU_BUFFER_UNIFORM);
@@ -302,11 +308,20 @@ renderViewID renderer_create_view(const render_view_desc& desc)
 	return renderViewID{static_cast<u32>(world->views.size())};
 }
 
+static bool view_handle_valid(renderViewID view)
+{
+	return view && view <= world->views.size();
+}
+
 void renderer_update_view(renderViewID id, const render_camera_data& cam)
 {
 	ZoneScoped;
 
-	assert(id);
+	if(!view_handle_valid(id))
+	{
+		log::warn("render_world: invalid view handle [{}]", id);
+		return;
+	}
 
 	auto& view = world->views[id - 1];
 
@@ -398,9 +413,31 @@ static void id_free_slot(std::vector<u64>& bitmap, u32 index)
 	bitmap[raw / 64] |= (1ull << (raw % 64));
 }
 
+static constexpr u32 handle_slot(u32 handle)
+{
+	return handle & 0xFFFFu;
+}
+
+static constexpr u32 handle_generation(u32 handle)
+{
+	return handle >> 16;
+}
+
+static constexpr u32 make_handle(u32 slot, u16 generation)
+{
+	return (static_cast<u32>(generation) << 16) | slot;
+}
+
 static bool object_handle_valid(renderObjectID object)
 {
-	return object && object <= world->object_capacity && id_slot_live(world->id_alloc_bitmap, object);
+	const u32 slot = handle_slot(object);
+	if(!slot || slot > world->object_capacity)
+		return false;
+
+	if(!id_slot_live(world->id_alloc_bitmap, slot))
+		return false;
+
+	return world->object_gens[slot - 1] == handle_generation(object);
 }
 
 static render_object_data* object_slot(renderObjectID object)
@@ -411,12 +448,19 @@ static render_object_data* object_slot(renderObjectID object)
 		return nullptr;
 	}
 
-	return reinterpret_cast<render_object_data*>(gpu_map_memory(world->host_objects)) + (object - 1);
+	return world->cpu_objects.data() + (handle_slot(object) - 1);
 }
 
 static bool light_handle_valid(renderLightID light)
 {
-	return light && light <= world->light_capacity && id_slot_live(world->light_id_alloc_bitmap, light);
+	const u32 slot = handle_slot(light);
+	if(!slot || slot > world->light_capacity)
+		return false;
+
+	if(!id_slot_live(world->light_id_alloc_bitmap, slot))
+		return false;
+
+	return world->light_gens[slot - 1] == handle_generation(light);
 }
 
 static render_light_data* light_slot(renderLightID light)
@@ -427,7 +471,16 @@ static render_light_data* light_slot(renderLightID light)
 		return nullptr;
 	}
 
-	return reinterpret_cast<render_light_data*>(gpu_map_memory(world->host_lights)) + (light - 1);
+	return world->cpu_lights.data() + (handle_slot(light) - 1);
+}
+
+static u16 advance_generation(u16& generation)
+{
+	generation = static_cast<u16>(generation + 1);
+	if(generation == 0)
+		generation = 1;
+
+	return generation;
 }
 
 static bool light_desc_valid(const render_light_desc& desc)
@@ -449,7 +502,7 @@ static render_light_data pack_light(const render_light_desc& desc)
 	data.pos_ic = vec4{desc.position, is_spot ? desc.inner_cone : 0.0f};
 	data.color_rad = vec4{desc.color * desc.intensity, desc.radius};
 	data.dir_oc = vec4{is_spot ? desc.direction : vec3{0.0f}, is_spot ? desc.outer_cone : 0.0f};
-	data.flags = static_cast<u32>(desc.type) | (desc.shadowcast ? RENDER_LIGHT_SHADOWCAST : 0u);
+	data.flags = (is_spot ? RENDER_LIGHT_SPOT : RENDER_LIGHT_POINT) | (desc.shadowcast ? RENDER_LIGHT_SHADOWCAST : 0u);
 
 	return data;
 }
@@ -458,36 +511,56 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 {
 	ZoneScoped;
 
-	u32 index = id_alloc_slot(world->id_alloc_bitmap);
+	if(!resource_get_handle(desc.geometry))
+	{
+		log::warn("render_world: invalid geometry resource on object insert");
+		return renderObjectID{0};
+	}
 
-	if(!index)
+	auto& geom_data = resource_manager_get_geometry(desc.geometry);
+	if(!geom_data.lod_count)
+	{
+		log::warn("render_world: geometry has no LODs on object insert");
+		return renderObjectID{0};
+	}
+
+	const u32 slot = id_alloc_slot(world->id_alloc_bitmap);
+
+	if(!slot)
 	{
 		log::warn("render_world: object storage capacity [{}] exceeded", world->object_capacity);
 		return renderObjectID{0};
 	}
 	
-	if(index > world->object_count)
-		world->object_count = index;
+	if(slot > world->object_high_water)
+		world->object_high_water = slot;
 
-	render_object_data* obj = reinterpret_cast<render_object_data*>(gpu_map_memory(world->host_objects)) + (index - 1);
-	auto& meta = world->object_meta[index - 1];
+	render_object_data* obj = world->cpu_objects.data() + (slot - 1);
+	auto& meta = world->object_meta[slot - 1];
 	meta = render_object_meta{};
-	
-	renderObjectID handle{index};
-	world->dirty_objects.push_back(handle);
 
 	obj->transform = desc.transform;
 
 	const vec3 scale = {desc.transform.row(0u).magnitude(), desc.transform.row(1u).magnitude(), desc.transform.row(2u).magnitude()};
 	obj->cull_scale = std::max(std::max(std::abs(scale.x), std::abs(scale.y)), std::abs(scale.z));
 
-	auto& geom_data = resource_manager_get_geometry(desc.geometry);
 	bool is_skinned = resource_get_handle(desc.skeleton);
 	
 	u32 vtx_offset = geom_data.vertex_offset;
 	if(is_skinned)
 	{
 		auto sg_instance = renderer_geometry_instantiate_skin(vtx_offset, geom_data.vertex_count, resource_manager_get_skeleton(desc.skeleton).bone_count);
+		if(sg_instance.bone_offset == ~0u)
+		{
+			meta = render_object_meta{};
+			obj->flags = RENDER_OBJECT_DISABLED;
+			world->dirty_objects.push_back(slot);
+			if(slot == world->object_high_water)
+				world->object_high_water--;
+			id_free_slot(world->id_alloc_bitmap, slot);
+			return renderObjectID{0};
+		}
+
 		vtx_offset = sg_instance.vertex_offset;
 		meta.skinned = true;
 		meta.sg = sg_instance;
@@ -514,7 +587,9 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 
 	world->bucket_sizes[bucket] += geom_data.l0_cluster_count;
 
-	return handle;	
+	world->dirty_objects.push_back(slot);
+
+	return make_handle(slot, advance_generation(world->object_gens[slot - 1]));
 }
 
 void renderer_world_update_object(renderObjectID object, const mat4& transform)
@@ -529,7 +604,7 @@ void renderer_world_update_object(renderObjectID object, const mat4& transform)
 	const vec3 scale = {transform.row(0u).magnitude(), transform.row(1u).magnitude(), transform.row(2u).magnitude()};
 	data->cull_scale = std::max(std::max(std::abs(scale.x), std::abs(scale.y)), std::abs(scale.z));
 
-	world->dirty_objects.push_back(object);
+	world->dirty_objects.push_back(handle_slot(object));
 }
 
 void renderer_world_set_object_visible(renderObjectID object, bool visible)
@@ -543,7 +618,7 @@ void renderer_world_set_object_visible(renderObjectID object, bool visible)
 	else
 		data->flags |= RENDER_OBJECT_DISABLED;
 
-	world->dirty_objects.push_back(object);
+	world->dirty_objects.push_back(handle_slot(object));
 }
 
 void renderer_world_remove_object(renderObjectID object)
@@ -553,16 +628,24 @@ void renderer_world_remove_object(renderObjectID object)
 		return;
 
 	data->flags |= RENDER_OBJECT_DISABLED;
-	world->dirty_objects.push_back(object);
+	const u32 slot = handle_slot(object);
+	world->dirty_objects.push_back(slot);
 
-	auto& meta = world->object_meta[object - 1];
+	auto& meta = world->object_meta[slot - 1];
 	world->bucket_sizes[meta.bucket] -= meta.l0_cluster_count;
-	meta.skinned = false;
+	meta.l0_cluster_count = 0;
 
-	if(object == world->object_count)
-		world->object_count--;
+	if(meta.skinned)
+	{
+		renderer_geometry_release_skin(meta.sg);
+		meta.skinned = false;
+		meta.sg = {};
+	}
 
-	id_free_slot(world->id_alloc_bitmap, object);
+	if(slot == world->object_high_water)
+		world->object_high_water--;
+
+	id_free_slot(world->id_alloc_bitmap, slot);
 }
 
 void renderer_world_update_skin(renderObjectID object, const mat4* bones, u16 count)
@@ -575,9 +658,16 @@ void renderer_world_update_skin(renderObjectID object, const mat4* bones, u16 co
 		return;
 	}
 
-	auto& meta = world->object_meta[object - 1];
+	const u32 slot = handle_slot(object);
+	auto& meta = world->object_meta[slot - 1];
 	if(!meta.skinned)
 		return;
+
+	if(count > meta.sg.bone_count)
+	{
+		log::warn("render_world: bone update [{}] exceeds instance bone count [{}]", count, meta.sg.bone_count);
+		count = static_cast<u16>(meta.sg.bone_count);
+	}
 
 	renderer_write_bones(meta.sg.bone_offset, bones, count);
 }
@@ -589,23 +679,21 @@ renderLightID renderer_world_insert_light(const render_light_desc& desc)
 	if(!light_desc_valid(desc))
 		return renderLightID{0};
 
-	u32 index = id_alloc_slot(world->light_id_alloc_bitmap);
+	const u32 slot = id_alloc_slot(world->light_id_alloc_bitmap);
 
-	if(!index)
+	if(!slot)
 	{
 		log::warn("render_world: light storage capacity [{}] exceeded", world->light_capacity);
 		return renderLightID{0};
 	}
 
-	if(index > world->light_count)
-		world->light_count = index;
+	if(slot > world->light_high_water)
+		world->light_high_water = slot;
 
-	auto* slot = reinterpret_cast<render_light_data*>(gpu_map_memory(world->host_lights)) + (index - 1);
-	*slot = pack_light(desc);
+	world->cpu_lights[slot - 1] = pack_light(desc);
+	world->dirty_lights.push_back(slot);
 
-	world->dirty_lights.push_back(index);
-
-	return renderLightID{index};
+	return renderLightID{make_handle(slot, advance_generation(world->light_gens[slot - 1]))};
 }
 
 void renderer_world_update_light(renderLightID light, const render_light_desc& desc)
@@ -623,7 +711,7 @@ void renderer_world_update_light(renderLightID light, const render_light_desc& d
 	*slot = pack_light(desc);
 	slot->flags |= disabled;
 
-	world->dirty_lights.push_back(light);
+	world->dirty_lights.push_back(handle_slot(light));
 }
 
 void renderer_world_set_light_visible(renderLightID light, bool visible)
@@ -637,7 +725,7 @@ void renderer_world_set_light_visible(renderLightID light, bool visible)
 	else
 		slot->flags |= RENDER_LIGHT_DISABLED;
 
-	world->dirty_lights.push_back(light);
+	world->dirty_lights.push_back(handle_slot(light));
 }
 
 void renderer_world_remove_light(renderLightID light)
@@ -647,15 +735,16 @@ void renderer_world_remove_light(renderLightID light)
 		return;
 
 	slot->flags |= RENDER_LIGHT_DISABLED;
-	world->dirty_lights.push_back(light);
+	const u32 index = handle_slot(light);
+	world->dirty_lights.push_back(index);
 
-	if(light == world->light_count)
-		world->light_count--;
+	if(index == world->light_high_water)
+		world->light_high_water--;
 
-	id_free_slot(world->light_id_alloc_bitmap, light);
+	id_free_slot(world->light_id_alloc_bitmap, index);
 }
 
-static void renderer_world_skinning(GPUCommandBuffer& cmd)
+static void renderer_world_skinning(GPUCommandBuffer cmd)
 {
 	ZoneScoped;
 
@@ -694,7 +783,7 @@ static void renderer_world_skinning(GPUCommandBuffer& cmd)
 	}
 }
 
-static bool upload_dirty_ranges(GPUCommandBuffer& cmd, const GPUPointer& host, const GPUPointer& device,
+static bool upload_dirty_ranges(GPUCommandBuffer cmd, const void* cpu, const GPUPointer& device,
 	std::vector<u32>& dirty, u32 count, size_t stride)
 {
 	if(dirty.empty())
@@ -703,9 +792,11 @@ static bool upload_dirty_ranges(GPUCommandBuffer& cmd, const GPUPointer& host, c
 	std::sort(dirty.begin(), dirty.end());
 	dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
 
+	const auto* cpu_mem = reinterpret_cast<const u8*>(cpu);
+
 	if(dirty.size() == static_cast<size_t>(count))
 	{
-		gpu_mem_copy(cmd, host, device, count * stride);
+		renderer_staging_upload(cmd, device, cpu_mem, count * stride);
 		dirty.clear();
 		return true;
 	}
@@ -715,47 +806,64 @@ static bool upload_dirty_ranges(GPUCommandBuffer& cmd, const GPUPointer& host, c
 
 	for(size_t i = 1; i < dirty.size(); i++)
 	{
-		const u32 id = dirty[i];
-		if(id == run_end + 1u)
+		const u32 slot = dirty[i];
+		if(slot == run_end + 1u)
 		{
-			run_end = id;
+			run_end = slot;
 			continue;
 		}
 
-		gpu_mem_copy(cmd, host + (run_start - 1u) * stride, device + (run_start - 1u) * stride, (run_end - run_start + 1u) * stride);
-		run_start = run_end = id;
+		const size_t offset = (run_start - 1u) * stride;
+		const size_t bytes = (run_end - run_start + 1u) * stride;
+		renderer_staging_upload(cmd, device + offset, cpu_mem + offset, bytes);
+		run_start = run_end = slot;
 	}
 
-	gpu_mem_copy(cmd, host + (run_start - 1u) * stride, device + (run_start - 1u) * stride, (run_end - run_start + 1u) * stride);
+	const size_t offset = (run_start - 1u) * stride;
+	const size_t bytes = (run_end - run_start + 1u) * stride;
+	renderer_staging_upload(cmd, device + offset, cpu_mem + offset, bytes);
 	dirty.clear();
 
 	return true;
 }
 
-void renderer_world_update(GPUCommandBuffer& cmd)
+void renderer_world_update(GPUCommandBuffer cmd)
 {
 	ZoneScoped;
 
 	render_gpu_pass_begin(cmd, RENDER_GPU_PASS_UPDATE);
+
+	bool copied = renderer_bones_flush(cmd);
+	copied |= upload_dirty_ranges(cmd, world->cpu_objects.data(), world->objects,
+		world->dirty_objects, world->object_high_water, sizeof(render_object_data));
+	copied |= upload_dirty_ranges(cmd, world->cpu_lights.data(), world->lights,
+		world->dirty_lights, world->light_high_water, sizeof(render_light_data));
+
+	if(copied)
+		gpu_barrier(cmd, GPU_STAGE_TRANSFER, GPU_STAGE_COMPUTE | GPU_STAGE_VERTEX_SHADER);
+
 	renderer_world_skinning(cmd);
 
-	bool copied = upload_dirty_ranges(cmd, world->host_objects, world->objects, world->dirty_objects,
-		world->object_count, sizeof(render_object_data));
-	copied |= upload_dirty_ranges(cmd, world->host_lights, world->lights, world->dirty_lights,
-		world->light_count, sizeof(render_light_data));
-
-	gpu_barrier(cmd, GPU_STAGE_TRANSFER, GPU_STAGE_COMPUTE | GPU_STAGE_VERTEX_SHADER);
+	gpu_barrier(cmd, GPU_STAGE_COMPUTE, GPU_STAGE_COMPUTE | GPU_STAGE_VERTEX_SHADER);
 
 	render_gpu_pass_end(cmd, RENDER_GPU_PASS_UPDATE);
 }
 
-static void renderer_world_vis_prepare(GPUCommandBuffer& cmd)
+static void renderer_world_vis_prepare(GPUCommandBuffer cmd)
 {
+	u32 total_clusters = 0u;
 	for(int i = 0; i < RENDER_BUCKET_COUNT; i++)
 	{
-		world->bucket_offsets[i] = 0u;
-		for(int j = 0; j < i; j++)
-			world->bucket_offsets[i] += world->bucket_sizes[j];
+		world->bucket_offsets[i] = total_clusters;
+		total_clusters += world->bucket_sizes[i];
+	}
+
+	static bool capacity_warned = false;
+	if(!capacity_warned && !world->views.empty() && total_clusters > world->views[0].primitive_capacity)
+	{
+		capacity_warned = true;
+		log::warn("render_world: scene needs [{}] L0 cluster slots but views hold [{}]; raise render_view::primitive_capacity",
+			total_clusters, world->views[0].primitive_capacity);
 	}
 
 	for(auto& view : world->views)
@@ -784,7 +892,7 @@ static void renderer_world_vis_prepare(GPUCommandBuffer& cmd)
 	}
 }
 
-static void renderer_world_vis_phase1(GPUCommandBuffer& cmd)
+static void renderer_world_vis_phase1(GPUCommandBuffer cmd)
 {
 	gpu_set_pipeline(cmd, vis_phase1_cs);
 
@@ -796,24 +904,26 @@ static void renderer_world_vis_phase1(GPUCommandBuffer& cmd)
 		GPUDevicePointer visible_meshlets;
 		GPUDevicePointer dispatch_args;
 		u32 instance_count;
+		u32 primitive_capacity;
 	} shader_data;
 
 	shader_data.renderables = gpu_host_to_device_pointer(world->objects);
 	shader_data.lods = gpu_host_to_device_pointer(renderer_geometry_get_storage().lod);
-	shader_data.instance_count = world->object_count;
+	shader_data.instance_count = world->object_high_water;
 
 	for(auto& view : world->views)
 	{
 		shader_data.counters = gpu_host_to_device_pointer(view.counters);
 		shader_data.visible_meshlets = gpu_host_to_device_pointer(view.visible_meshlets);
 		shader_data.dispatch_args = gpu_host_to_device_pointer(view.dispatch_args);
+		shader_data.primitive_capacity = view.primitive_capacity;
 
 		gpu_write_cbuffer_descriptor(cmd, view.cbuffer[renderer_gfx_frame_index()]);
-		gpu_dispatch(cmd, &shader_data, {(world->object_count + 63u) / 64u, 1u, 1u}); 
+		gpu_dispatch(cmd, &shader_data, {(world->object_high_water + 63u) / 64u, 1u, 1u}); 
 	}
 }
 
-static void renderer_world_vis_phase2(GPUCommandBuffer& cmd)
+static void renderer_world_vis_phase2(GPUCommandBuffer cmd)
 {
 	gpu_set_pipeline(cmd, vis_phase2_cs);
 
@@ -827,10 +937,13 @@ static void renderer_world_vis_phase2(GPUCommandBuffer& cmd)
 		GPUDevicePointer buckets;
 		GPUDevicePointer bucket_counters;
 		GPUDevicePointer indirect_args;
+		u32 primitive_capacity;
+		u32 renderable_count;
 	} shader_data;
 
 	shader_data.renderables = gpu_host_to_device_pointer(world->objects);
 	shader_data.clusters = gpu_host_to_device_pointer(renderer_geometry_get_storage().cluster);
+	shader_data.renderable_count = world->object_high_water;
 
 	for(auto& view : world->views)
 	{
@@ -840,13 +953,14 @@ static void renderer_world_vis_phase2(GPUCommandBuffer& cmd)
 		shader_data.buckets = gpu_host_to_device_pointer(view.buckets[renderer_gfx_frame_index()]);
 		shader_data.bucket_counters = gpu_host_to_device_pointer(view.bucket_counters);
 		shader_data.indirect_args = gpu_host_to_device_pointer(view.indirect_commands);
+		shader_data.primitive_capacity = view.primitive_capacity;
 
 		gpu_write_cbuffer_descriptor(cmd, view.cbuffer[renderer_gfx_frame_index()]);
 		gpu_dispatch_indirect(cmd, &shader_data, view.dispatch_args);
 	}
 }
 
-void renderer_world_determine_visibility(GPUCommandBuffer& cmd)
+void renderer_world_determine_visibility(GPUCommandBuffer cmd)
 {
 	ZoneScopedN("r_viscull");
 
@@ -875,32 +989,47 @@ GPUPointer renderer_world_get_lights()
 
 u32 renderer_world_get_light_count()
 {
-	return world->light_count;
+	return world->light_high_water;
 }
 
 render_bucket_draw renderer_world_get_drawcall(renderViewID id, render_bucket bucket)
 {
-	assert(id);
+	if(!view_handle_valid(id))
+	{
+		log::warn("render_world: invalid view handle [{}]", id);
+		return {};
+	}
+
 	auto& view = world->views[id - 1];
 
 	return 
 	{
-		view.indirect_commands + (bucket * sizeof(GPUIndirectCommand)),
+		view.indirect_commands + (world->bucket_offsets[bucket] * sizeof(GPUIndexedIndirectCommand)),
 		view.meshlet_instances,
 	};
 }
 
 render_bucket_mdi_draw renderer_world_get_mdi_drawcall(renderViewID id, render_bucket bucket)
 {
-	assert(id);
+	if(!view_handle_valid(id))
+	{
+		log::warn("render_world: invalid view handle [{}]", id);
+		return {};
+	}
+
 	auto& view = world->views[id - 1];
+
+	const u32 offset = world->bucket_offsets[bucket];
+	const u32 count = offset >= view.primitive_capacity
+		? 0u
+		: std::min(world->bucket_sizes[bucket], view.primitive_capacity - offset);
 
 	return
 	{
-		view.indirect_commands + (world->bucket_offsets[bucket] * sizeof(GPUIndexedIndirectCommand)),
+		view.indirect_commands + (offset * sizeof(GPUIndexedIndirectCommand)),
 		view.bucket_counters + (bucket * sizeof(u32)),
 		view.meshlet_instances,
-		world->bucket_sizes[bucket]
+		count
 	};
 }
 

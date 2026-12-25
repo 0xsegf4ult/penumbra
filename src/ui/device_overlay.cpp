@@ -8,11 +8,6 @@
 namespace penumbra::ui
 {
 
-static const char* gpu_pass_names[RENDER_GPU_PASS_COUNT] =
-{
-	"frame", "update", "cull", "prepass", "shadow", "resolve", "forward", "bloom", "compose"
-};
-
 static cvar_t perf
 {
 	.name = "perf",
@@ -59,7 +54,7 @@ void draw_device_overlay(uvec2 root)
 			for(u32 i = 0; i < RENDER_GPU_PASS_COUNT; i++)
 			{
 				const u64 ns = timings.ns[i][1] - timings.ns[i][0];
-				ImGui::Text("%-7s %8.3f ms", gpu_pass_names[i], double(ns) / 1e6);
+				ImGui::Text("%-7s %8.3f ms", render_gpu_pass_name(render_gpu_pass(i)).data(), double(ns) / 1e6);
 			}
 		}
 	}

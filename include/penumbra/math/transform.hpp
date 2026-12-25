@@ -27,10 +27,14 @@ struct basic_transform
 		return *this;
 	}
 
-	constexpr static basic_transform<T> inverse(const basic_transform<T>& t) 
+	constexpr static basic_transform<T> inverse(const basic_transform<T>& t)
 	{
-		return {-t.translation, ~t.rotation, T(1.0) / t.scale};
-	}	
+		const basic_quat<T> rot_inv = ~t.rotation;
+		const Vector<T, 4> rotated = Vector<T, 4>{-t.translation, T(1.0)} * basic_quat<T>::make_mat4(rot_inv);
+		const Vector<T, 3> inv_trans{rotated.x / t.scale.x, rotated.y / t.scale.y, rotated.z / t.scale.z};
+		const Vector<T, 3> inv_scale{T(1.0) / t.scale.x, T(1.0) / t.scale.y, T(1.0) / t.scale.z};
+		return {inv_trans, rot_inv, inv_scale};
+	}
 
 	Matrix<T, 4, 4> as_matrix() const noexcept
 	{
@@ -54,11 +58,17 @@ struct basic_transform
 template <typename T, typename U>
 constexpr auto operator *(const basic_transform<T>& t1, const basic_transform<U>& t2) noexcept
 {
-        basic_transform<T> xform;
-        xform.translation = t1.translation + t2.translation;
-        xform.rotation = t1.rotation * t2.rotation;
-        xform.scale = Vector<T, 3>::scalar_mul(t1.scale, t2.scale);
-        return xform;
+	basic_transform<T> xform;
+
+	const auto l2 = Matrix<T, 4, 4>::make_scale(Vector<T, 3>{t2.scale}) *
+		basic_quat<T>::make_mat4(basic_quat<T>{t2.rotation.x, t2.rotation.y, t2.rotation.z, t2.rotation.w});
+
+	const Vector<T, 4> moved = Vector<T, 4>{t1.translation, T(0.0)} * l2;
+	xform.translation = Vector<T, 3>{moved.x + T(t2.translation.x), moved.y + T(t2.translation.y), moved.z + T(t2.translation.z)};
+
+	xform.rotation = t2.rotation * t1.rotation;
+	xform.scale = Vector<T, 3>::scalar_mul(t1.scale, t2.scale);
+	return xform;
 }
 
 template <typename T>
@@ -70,29 +80,29 @@ constexpr std::tuple<Vector<T, 3>, basic_quat<T>, Vector<T, 3>> decompose(Matrix
         const Vector<T, 3> scale = {mat.row(0u).magnitude(), mat.row(1u).magnitude(), mat.row(2u).magnitude()};
 
         mat[0][0] /= scale.x;
-        mat[0][1] /= scale.y;
-        mat[0][2] /= scale.z;
-        mat[1][0] /= scale.x;
+        mat[0][1] /= scale.x;
+        mat[0][2] /= scale.x;
+        mat[1][0] /= scale.y;
         mat[1][1] /= scale.y;
-        mat[1][2] /= scale.z;
-        mat[2][0] /= scale.x;
-        mat[2][1] /= scale.y;
+        mat[1][2] /= scale.y;
+        mat[2][0] /= scale.z;
+        mat[2][1] /= scale.z;
         mat[2][2] /= scale.z;
 
-        mat[0][3] = 0.0f;
-        mat[1][3] = 0.0f;
-        mat[2][3] = 0.0f;
+        mat[0][3] = T(0);
+        mat[1][3] = T(0);
+        mat[2][3] = T(0);
 
         basic_quat<T> rotation;
 
         const auto trace = mat[0][0] + mat[1][1] + mat[2][2];
-        float root = 0.0f;
+        T root = T(0);
 
-        if(trace > 0.0f)
+        if(trace > T(0))
         {
-                root = std::sqrt(trace + 1.0f);
-                rotation.w = 0.5f * root;
-                root = 0.5f / root;
+                root = std::sqrt(trace + T(1));
+                rotation.w = T(0.5) * root;
+                root = T(0.5) / root;
 
                 rotation.x = (mat[1][2] - mat[2][1]) * root;
                 rotation.y = (mat[2][0] - mat[0][2]) * root;
@@ -112,10 +122,10 @@ constexpr std::tuple<Vector<T, 3>, basic_quat<T>, Vector<T, 3>> decompose(Matrix
                 const auto j = next[i];
                 const auto k = next[j];
 
-                root = std::sqrt(mat[i][i] - mat[j][j] - mat[k][k] + 1.0f);
+                root = std::sqrt(mat[i][i] - mat[j][j] - mat[k][k] + T(1));
 
-                rotation[i] = 0.5f * root;
-                root = 0.5f / root;
+                rotation[i] = T(0.5) * root;
+                root = T(0.5) / root;
 
                 rotation.w = (mat[j][k] - mat[k][j]) * root;
                 rotation[j] = (mat[i][j] + mat[j][i]) * root;

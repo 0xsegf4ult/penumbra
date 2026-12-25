@@ -9,6 +9,7 @@ target_sources(editor PRIVATE
 	import/qmap.cpp
 	world/prefab.cpp
 	world/state.cpp
+	world/terrain.cpp
 	widgets/console.cpp
 	widgets/inspector.cpp
 	widgets/scenegraph.cpp

@@ -2,6 +2,7 @@
 
 #include <penumbra/types.hpp>
 #include <string>
+#include <string_view>
 
 namespace penumbra
 {
@@ -16,7 +17,8 @@ template <typename CharT>
 constexpr size_t strlen_nonull(const CharT* str)
 {
 	size_t out = 0;
-	while(str[++out] != '\0');
+	while(str[out] != '\0')
+		++out;
 	return out;
 }
 

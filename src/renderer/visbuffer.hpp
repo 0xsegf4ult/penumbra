@@ -66,16 +66,26 @@ struct visibility_buffer
 
 	uvec2 resolution;
 	GPUPointer cbuffer[config::renderer_frames_in_flight];
+
+	GPUTexture rt_payload0_tex;
+	GPUTexture rt_payload1_tex;
+	GPUTexture rt_payload2_tex;
+
+	GPUTextureDescriptor rt_payload0;
+	GPUTextureDescriptor rt_payload1;
+	GPUTextureDescriptor rt_payload2;
 };
 
 void renderer_visbuffer_init(visibility_buffer& visbuffer);
 void renderer_visbuffer_cleanup(visibility_buffer& visbuffer);
 
-void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, uvec2 resolution);
+void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer cmd, uvec2 resolution);
 void renderer_visbuffer_cleanup_rendertarget(visibility_buffer& visbuffer);
 
-void renderer_visbuffer_build(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTexture zbuffer);
-void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTextureDescriptor& output);
-void renderer_visbuffer_resolve(visibility_buffer& visbuffer, GPUCommandBuffer& cmd, GPUTextureDescriptor& hdr_output);
+void renderer_visbuffer_build(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTexture zbuffer);
+void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& output);
+void renderer_visbuffer_resolve(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& hdr_output);
+void renderer_visbuffer_resolve_surfaces(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUTextureDescriptor& hdr_output, GPUTextureDescriptor& depthbuffer);
+
 
 }

@@ -29,6 +29,7 @@ void renderer_transparent_init()
 		.depth_format = GPU_FORMAT_D32_SFLOAT,
 		.blendstate = &alpha_blend_state
 	});
+	gpu_set_pipeline_debug_name(transparent_pbr_pso, "transparent_PBR");
 
 	reverse_z_transparent = GPUDepthStencilDesc
 	{
@@ -42,7 +43,7 @@ void renderer_transparent_cleanup()
 	gpu_destroy_pipeline(transparent_pbr_pso);
 }
 
-void renderer_transparent_draw(visibility_buffer& visbuffer, GPUCommandBuffer& cmd)
+void renderer_transparent_draw(visibility_buffer& visbuffer, GPUCommandBuffer cmd)
 {
 	struct TransparentPSOData
 	{

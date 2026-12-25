@@ -6,6 +6,7 @@
 #include <penumbra/types.hpp>
 #include <algorithm>
 #include <string>
+#include <string_view>
 
 namespace penumbra
 {
@@ -97,6 +98,9 @@ using GPUTexture = u32;
 using GPUSampler = u32;
 using GPUSemaphore = u32;
 using GPUTimestamp = u32;
+using GPUPipeline = u32;
+using GPUCommandAllocator = u32;
+using GPUCommandBuffer = u32;
 
 struct GPUPointer
 {
@@ -155,17 +159,6 @@ struct GPUSamplerDesc
 	float max_anisotropy{0.0f};
 };
 
-struct GPUPipeline
-{
-	u64 pso;
-	u64 layout;
-	u64 pdsl_handle;
-	u32 cbuffer_size;
-	u32 pconst_stage;
-	u32 pconst_size;
-	bool is_compute;
-};
-
 struct GPUDepthStencilDesc
 {
 	GPUDepthMode depth_mode{};
@@ -191,24 +184,6 @@ struct GPURasterDesc
 	array_proxy<GPUFormat> color_targets{};
 	GPUFormat depth_format{GPU_FORMAT_UNDEFINED};
 	GPUBlendDesc* blendstate{nullptr};
-};
-
-struct GPUCommandBuffer
-{
-	u32 thread{0};
-
-	GPUPipeline* bound_pipe{nullptr};
-	u64 handle{0};
-
-	struct CB_Signal
-	{
-		GPUSemaphore object{0u};
-		u64 value{0};
-		GPUStage stage{};
-	};
-
-	CB_Signal wait_signal{};
-	CB_Signal emit_signal{};	
 };
 
 struct GPURenderTarget
@@ -268,51 +243,70 @@ void gpu_free_descriptor(GPUTextureDescriptor descriptor);
 struct ShaderIR;
 GPUPipeline gpu_create_compute_pipeline(const ShaderIR& shader);
 GPUPipeline gpu_create_graphics_pipeline(const ShaderIR& shader, const GPURasterDesc& raster);
-void gpu_destroy_pipeline(GPUPipeline& pipe);
+void gpu_destroy_pipeline(GPUPipeline pipe);
 
-GPUCommandBuffer gpu_record_commands(GPUQueue queue);
-u64 gpu_submit(GPUQueue queue, GPUCommandBuffer& cmd);
-bool gpu_wait_queue(GPUQueue queue, u64 timeline);
+GPUCommandAllocator gpu_create_command_allocator(GPUQueue queue);
+void gpu_destroy_command_allocator(GPUCommandAllocator alloc);
+void gpu_reset_command_allocator(GPUCommandAllocator alloc);
+
+GPUCommandBuffer gpu_record_commands(GPUCommandAllocator alloc);
+u64 gpu_submit(GPUQueue queue, GPUCommandBuffer cmd);
+
+void gpu_wait_queue(GPUQueue queue, u64 timeline);
 void gpu_wait_idle();
 
 GPUSemaphore gpu_create_semaphore(u64 initial_value, GPUSemaphoreType type = GPU_SEMAPHORE_TIMELINE);
 void gpu_destroy_semaphore(GPUSemaphore sem);
 u64 gpu_semaphore_read_counter(GPUSemaphore semaphore);
 
-void gpu_mem_copy(const GPUCommandBuffer& cmd, const GPUPointer& src, const GPUPointer& dst, size_t size);
-void gpu_mem_clear(const GPUCommandBuffer& cmd, const GPUPointer& dst, size_t size);
-void gpu_copy_to_texture(const GPUCommandBuffer& cmd, const GPUPointer& src, GPUTexture dst, u32 mips = 1, u32 layers = 1);
-void gpu_copy_from_texture(const GPUCommandBuffer& cmd, GPUTexture src, const GPUPointer& dst);
+void gpu_mem_copy(GPUCommandBuffer cmd, const GPUPointer& src, const GPUPointer& dst, size_t size);
+void gpu_mem_clear(GPUCommandBuffer cmd, const GPUPointer& dst, size_t size);
+void gpu_copy_to_texture(GPUCommandBuffer cmd, const GPUPointer& src, GPUTexture dst, u32 mips = 1, u32 layers = 1);
+void gpu_copy_from_texture(GPUCommandBuffer cmd, GPUTexture src, const GPUPointer& dst);
 
-void gpu_barrier(const GPUCommandBuffer& cmd, GPUStage src, GPUStage dst, GPUHazard hazards = GPU_HAZARD_NONE);
-void gpu_texture_layout_transition(const GPUCommandBuffer& cmd, GPUTexture tex, GPUStage src_stage, GPUStage dst_stage, GPUTextureLayout src_layout, GPUTextureLayout dst_layout, GPUQueue src_queue = GPU_QUEUE_INVALID, GPUQueue dst_queue = GPU_QUEUE_INVALID);
-void gpu_wait_signal(GPUCommandBuffer& cmd, GPUStage dst_stage, GPUSemaphore sem, u64 timeline);
-void gpu_emit_signal(GPUCommandBuffer& cmd, GPUStage src_stage, GPUSemaphore sem, u64 timeline);
+void gpu_barrier(GPUCommandBuffer cmd, GPUStage src, GPUStage dst, GPUHazard hazards = GPU_HAZARD_NONE);
+void gpu_texture_layout_transition(GPUCommandBuffer cmd, GPUTexture tex, GPUStage src_stage, GPUStage dst_stage, GPUTextureLayout src_layout, GPUTextureLayout dst_layout, GPUQueue src_queue = GPU_QUEUE_INVALID, GPUQueue dst_queue = GPU_QUEUE_INVALID);
+void gpu_wait_signal(GPUCommandBuffer cmd, GPUStage dst_stage, GPUSemaphore sem, u64 timeline);
+void gpu_emit_signal(GPUCommandBuffer cmd, GPUStage src_stage, GPUSemaphore sem, u64 timeline);
 
-void gpu_reset_timestamps(const GPUCommandBuffer& cmd, u32 first = 0, u32 count = ~0u);
-void gpu_write_timestamp(const GPUCommandBuffer& cmd, GPUTimestamp slot, GPUStage stage = GPU_STAGE_ALL);
+void gpu_reset_timestamps(GPUCommandBuffer cmd, u32 first = 0, u32 count = ~0u);
+void gpu_write_timestamp(GPUCommandBuffer cmd, GPUTimestamp slot, GPUStage stage = GPU_STAGE_ALL);
 bool gpu_read_timestamp(GPUTimestamp slot, u64& ns);
 
-void gpu_set_pipeline(GPUCommandBuffer& cmd, GPUPipeline& pipe);
-void gpu_set_depth_stencil_state(const GPUCommandBuffer& cmd, const GPUDepthStencilDesc& state); 
-void gpu_write_cbuffer_descriptor(const GPUCommandBuffer& cmd, const GPUPointer& cbuffer);
+bool gpu_read_timestamp(GPUTimestamp slot, u64& ns, u32& available);
 
-void gpu_dispatch(const GPUCommandBuffer& cmd, void* data, uvec3 dim);
-void gpu_dispatch_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& dim);
+void gpu_push_label(GPUCommandBuffer cmd, std::string_view name);
+void gpu_pop_label(GPUCommandBuffer cmd);
+void gpu_insert_label(GPUCommandBuffer cmd, std::string_view name);
 
-void gpu_begin_renderpass(const GPUCommandBuffer& cmd, const GPURenderPassDesc& rp);
-void gpu_end_renderpass(const GPUCommandBuffer& cmd);
+void gpu_set_texture_debug_name(GPUTexture tex, std::string_view name);
+void gpu_set_pipeline_debug_name(GPUPipeline pipe, std::string_view name);
+void gpu_set_queue_debug_name(GPUQueue queue, std::string_view name);
+void gpu_set_semaphore_debug_name(GPUSemaphore sem, std::string_view name);
 
-void gpu_set_scissor(const GPUCommandBuffer& cmd, uvec4 scissor);
-void gpu_set_cullmode(const GPUCommandBuffer& cmd, GPUCullMode mode);
-void gpu_bind_index_buffer(const GPUCommandBuffer& cmd, const GPUPointer& buffer, GPUIndexType type);
+using gpu_report_hook = void(*)(std::string& out);
+void gpu_set_report_hook(gpu_report_hook hook);
 
-void gpu_draw(const GPUCommandBuffer& cmd, void* data, u32 vertex_count, u32 instance_count, u32 base_vertex, u32 base_instance);
-void gpu_draw_indexed(const GPUCommandBuffer& cmd, void* data, u32 index_count, u32 instance_count, u32 base_index, u32 base_vertex, u32 base_instance);
-void gpu_draw_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& commands, u32 draw_count);
-void gpu_draw_indexed_indirect_count(const GPUCommandBuffer& cmd, void* data, const GPUPointer& commands, const GPUPointer& draw_count, u32 max_draw_count);
-void gpu_dispatch_mesh(const GPUCommandBuffer& cmd, void* data, uvec3 dim);
-void gpu_dispatch_mesh_indirect(const GPUCommandBuffer& cmd, void* data, const GPUPointer& dim);
+void gpu_set_pipeline(GPUCommandBuffer cmd, GPUPipeline pipe);
+void gpu_set_depth_stencil_state(GPUCommandBuffer cmd, const GPUDepthStencilDesc& state); 
+void gpu_write_cbuffer_descriptor(GPUCommandBuffer cmd, const GPUPointer& cbuffer);
+
+void gpu_dispatch(GPUCommandBuffer cmd, void* data, uvec3 dim);
+void gpu_dispatch_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim);
+
+void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp);
+void gpu_end_renderpass(GPUCommandBuffer cmd);
+
+void gpu_set_scissor(GPUCommandBuffer cmd, uvec4 scissor);
+void gpu_set_cullmode(GPUCommandBuffer cmd, GPUCullMode mode);
+void gpu_bind_index_buffer(GPUCommandBuffer cmd, const GPUPointer& buffer, GPUIndexType type);
+
+void gpu_draw(GPUCommandBuffer cmd, void* data, u32 vertex_count, u32 instance_count, u32 base_vertex, u32 base_instance);
+void gpu_draw_indexed(GPUCommandBuffer cmd, void* data, u32 index_count, u32 instance_count, u32 base_index, u32 base_vertex, u32 base_instance);
+void gpu_draw_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, u32 draw_count);
+void gpu_draw_indexed_indirect_count(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, const GPUPointer& draw_count, u32 max_draw_count);
+void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, uvec3 dim);
+void gpu_dispatch_mesh_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim);
 
 void gpu_swapchain_init(window_t wnd);
 GPUTexture gpu_swapchain_acquire_next(GPUSemaphore sem);
@@ -344,6 +338,7 @@ constexpr u32 gpu_format_blockdim(GPUFormat fmt)
 {
 	switch(fmt)
 	{
+	case GPU_FORMAT_BC4_UNORM:
 	case GPU_FORMAT_BC5_UNORM:
 	case GPU_FORMAT_BC6H_UFLOAT:
 	case GPU_FORMAT_BC7_UNORM:
@@ -358,6 +353,8 @@ constexpr u32 gpu_format_blocksize(GPUFormat fmt)
 {
 	switch(fmt)
 	{
+	case GPU_FORMAT_BC4_UNORM:
+		return 8u;
 	case GPU_FORMAT_BC5_UNORM:
 	case GPU_FORMAT_BC6H_UFLOAT:
 	case GPU_FORMAT_BC7_UNORM:
@@ -365,6 +362,7 @@ constexpr u32 gpu_format_blocksize(GPUFormat fmt)
 		return 16u;
 	case GPU_FORMAT_RGBA16_SFLOAT:
 		return 8u;
+	case GPU_FORMAT_D32_SFLOAT:
 	case GPU_FORMAT_R32_UINT:
 	case GPU_FORMAT_RG16_SFLOAT:
 	case GPU_FORMAT_RGBA8_SRGB:
@@ -373,6 +371,7 @@ constexpr u32 gpu_format_blocksize(GPUFormat fmt)
 	case GPU_FORMAT_B10GR11_UFLOAT:
 	case GPU_FORMAT_RGB10A2_UNORM:
 		return 4u;
+	case GPU_FORMAT_D16_UNORM:
 	case GPU_FORMAT_RG8_UNORM:
 		return 2u;
 	default:

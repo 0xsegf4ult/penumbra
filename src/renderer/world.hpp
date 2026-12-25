@@ -23,8 +23,8 @@ struct render_bucket_mdi_draw
 
 void renderer_world_init();
 void renderer_world_cleanup();
-void renderer_world_update(GPUCommandBuffer& cmd);
-void renderer_world_determine_visibility(GPUCommandBuffer& cmd);
+void renderer_world_update(GPUCommandBuffer cmd);
+void renderer_world_determine_visibility(GPUCommandBuffer cmd);
 GPUPointer renderer_world_get_objects();
 GPUPointer renderer_world_get_lights();
 u32 renderer_world_get_light_count();

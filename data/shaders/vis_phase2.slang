@@ -11,6 +11,8 @@ struct CSInput
 	Ptr<uint, Access.Read> buckets;
 	Ptr<uint, Access.ReadWrite> bucket_counters;
 	Ptr<DrawIndexedIndirectCommand, Access.ReadWrite> indirect_args;
+	uint primitive_capacity;
+	uint renderable_count;
 };
 
 ConstantBuffer<CullingData> culling_data;
@@ -99,9 +101,16 @@ bool is_visible(float4 sphere, float radius, float3 cone, float cone_cutoff)
 [numthreads(64, 1, 1)]
 void computeMain(uint DTid: SV_DispatchThreadID, uint Gidx : SV_GroupIndex, uniform CSInput input)
 {
-	if(DTid < input.counters.visible_meshlets)
+	// the visible_meshlets counter can run past primitive_capacity when the scene
+	// overflows; entries beyond the buffer must not be read
+	if(DTid < input.counters.visible_meshlets && DTid < input.primitive_capacity)
 	{
 		Ptr<GPUWorldMeshlet, Access.Read> meshlet = input.meshlets + DTid;
+
+		// stale entries (overflow clamped last frame, or a slot past a shrunk
+		// high-water mark) must not dereference a renderable index
+		if(meshlet->renderable_index >= input.renderable_count)
+			return;
 
 		Ptr<GPUWorldRenderable, Access.Read> renderable = input.renderables + (meshlet->renderable_index);
 		Ptr<GeometryCluster, Access.Read> cluster = input.geom_clusters + meshlet->meshlet_index;
@@ -113,17 +122,23 @@ void computeMain(uint DTid: SV_DispatchThreadID, uint Gidx : SV_GroupIndex, unif
 		{
 			uint idx;
 			InterlockedAdd(input.bucket_counters[meshlet.bucket], 1u, idx);
-			
-			Ptr<GPUWorldMeshletInstance, Access.ReadWrite> instance = input.instances + (input.buckets[meshlet.bucket] + idx);
+
+			// bucket regions live in the instances/indirect_args buffers, both sized
+			// by primitive_capacity; drop clusters that fall past the end
+			uint slot = input.buckets[meshlet.bucket] + idx;
+			if(slot >= input.primitive_capacity)
+				return;
+
+			Ptr<GPUWorldMeshletInstance, Access.ReadWrite> instance = input.instances + slot;
 			instance->renderable_index = meshlet->renderable_index;
 			instance->meshlet_index = meshlet->meshlet_index;
 
-			Ptr<DrawIndexedIndirectCommand, Access.ReadWrite> command = input.indirect_args + (input.buckets[meshlet.bucket] + idx);	
+			Ptr<DrawIndexedIndirectCommand, Access.ReadWrite> command = input.indirect_args + slot;	
 			command->index_count = cluster->index_count;
 			command->instance_count = 1u;
 			command->first_index = renderable->geom_idx_offset + cluster->index_offset;
 			command->first_vertex = renderable->geom_vtx_offset + cluster->vertex_offset;
-			command->first_instance = input.buckets[meshlet.bucket] + idx;
+			command->first_instance = slot;
 		}
 	}	
 }

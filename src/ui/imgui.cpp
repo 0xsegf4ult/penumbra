@@ -5,6 +5,7 @@
 #include <penumbra/math/matrix.hpp>
 #include <penumbra/math/vector.hpp>
 #include <penumbra/gpu.hpp>
+#include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
 #include <penumbra/types.hpp>
 
@@ -174,12 +175,15 @@ bool imgui_backend_init(window_t window)
 		.usage = GPU_TEXTURE_SAMPLED
 	});
 	rd->font_texture_view = gpu_texture_view_descriptor(rd->font_texture, {.format = GPU_FORMAT_RGBA8_UNORM});
+	gpu_set_texture_debug_name(rd->font_texture, "imgui_font");
 
-	auto cmd = gpu_record_commands(GPU_QUEUE_GRAPHICS);
+	auto cmd = gpu_record_commands(renderer_utility_allocator());
+	gpu_push_label(cmd, "imgui font upload");
 	gpu_texture_layout_transition(cmd, rd->font_texture, GPU_STAGE_NONE, GPU_STAGE_TRANSFER, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 	gpu_copy_to_texture(cmd, font_data, rd->font_texture);
 	gpu_barrier(cmd, GPU_STAGE_TRANSFER, GPU_STAGE_FRAGMENT_SHADER);
-	auto sig = gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
+	gpu_pop_label(cmd);
+	auto sig = renderer_utility_submit(cmd);
 	gpu_wait_queue(GPU_QUEUE_GRAPHICS, sig);
 	gpu_free_memory(font_data);
 
@@ -204,6 +208,7 @@ bool imgui_backend_init(window_t window)
 		.color_targets = {GPU_FORMAT_BGRA8_SRGB},
 		.blendstate = &alpha_blend
 	});
+	gpu_set_pipeline_debug_name(rd->pso, "imgui");
 
 	rd->frame_index = 0;
 
@@ -237,7 +242,7 @@ void imgui_backend_shutdown()
 	imgui_context = nullptr;
 }
 
-void imgui_backend_render(GPUCommandBuffer& cmd, double dt)
+void imgui_backend_render(GPUCommandBuffer cmd, double dt)
 {
 	ZoneScoped;
 

@@ -11,6 +11,7 @@
 #include <penumbra/types.hpp>
 #include <penumbra/cvar.hpp>
 #include <cstring>
+#include <format>
 #include <vector>
 
 #include <tracy/Tracy.hpp>
@@ -72,11 +73,13 @@ void renderer_shadow_init(render_shadow_data& data)
 	{
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});
+	gpu_set_pipeline_debug_name(shadowmap_opaque_pso, "shadowmap_opaque");
 
 	shadowmap_alphamask_pso = gpu_create_graphics_pipeline(load_shader("shaders/shadowmap_alphamask"),
 	{
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});
+	gpu_set_pipeline_debug_name(shadowmap_alphamask_pso, "shadowmap_alphamask");
 
 	shadow_ds = GPUDepthStencilDesc
 	{
@@ -109,7 +112,8 @@ void renderer_shadow_init(render_shadow_data& data)
 	
 	log::info("renderer_csm_init: {} cascades, {}x{} unorm16 shadowmap", data.max_cascades, CSM_DIM, CSM_DIM);	
 
-	auto cmd = gpu_record_commands(GPU_QUEUE_GRAPHICS);
+	auto cmd = gpu_record_commands(renderer_utility_allocator());
+	gpu_push_label(cmd, "shadow init");
 	for(int i = 0; i < data.max_cascades; i++)
 	{
 		auto& cascade = data.cascades[i];
@@ -121,13 +125,15 @@ void renderer_shadow_init(render_shadow_data& data)
 			.format = GPU_FORMAT_D16_UNORM,
 			.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_DEPTH_STENCIL_ATTACHMENT
 		});
+		gpu_set_texture_debug_name(cascade.texture, std::format("shadow_cascade{}", i));
 
 		cascade.descriptor = gpu_texture_view_descriptor(cascade.texture, {.format = GPU_FORMAT_D16_UNORM});
 		cascade.render_view = renderer_create_view({.is_shadow = true});
 
 		gpu_texture_layout_transition(cmd, cascade.texture, GPU_STAGE_NONE, GPU_STAGE_RASTER_DEPTH_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 	}
-	gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
+	gpu_pop_label(cmd);
+	renderer_utility_submit(cmd);
 }
 
 void renderer_shadow_cleanup(render_shadow_data& data)
@@ -156,7 +162,6 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 	data.max_cascades = std::min(u32(std::max(0, cvar_max_cascades.int_v)), CSM_CASCADES);
 	u32 maxc = data.max_cascades;
 
-	// reverse-z NDC: z=0 is the far plane, z=1 is the near plane
 	vec3 frustum_corners[8] =
 	{
 		vec3{-1.0f, 1.0f, 0.0f},
@@ -273,7 +278,7 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 	}
 }
 
-void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer& cmd)
+void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd)
 {
 	render_gpu_pass_begin(cmd, RENDER_GPU_PASS_SHADOW);
 

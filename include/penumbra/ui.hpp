@@ -10,15 +10,14 @@
 #include <ImGuizmo.h>
 
 #include <functional>
+#include <penumbra/gpu.hpp>
 
 namespace penumbra
 {
 
-struct GPUCommandBuffer;
-
 bool imgui_backend_init(window_t window);
 void imgui_backend_shutdown();
-void imgui_backend_render(GPUCommandBuffer& cmd, double dt);
+void imgui_backend_render(GPUCommandBuffer cmd, double dt);
 void imgui_add_hook(std::function<void()>&& hook);
 
 namespace ui

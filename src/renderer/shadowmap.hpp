@@ -41,6 +41,6 @@ void renderer_shadow_init(render_shadow_data& data);
 void renderer_shadow_cleanup(render_shadow_data& data);
 
 void renderer_shadow_update(render_shadow_data& data, const render_camera_data& main_camera, vec3 light_dir);
-void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer& cmd);
+void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd);
 
 }

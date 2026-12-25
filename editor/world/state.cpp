@@ -2,6 +2,7 @@
 #include <world/envmap.hpp>
 #include <world/components/camera.hpp>
 #include <world/components/render.hpp>
+#include <world/components/terrain.hpp>
 #include <world/components/lights.hpp>
 #include <penumbra/ecs.hpp>
 #include <penumbra/renderer.hpp>
@@ -147,6 +148,12 @@ void WorldState::update_entity_subtree(ecs::entity entity, mat4 matrix_world)
 	if(robj)
 	{
 		renderer_world_update_object(robj->renderer_objectID, matrix_world);
+	}
+
+	if(auto* terr = entities.try_get<terrain_component>(entity))
+	{
+		for(size_t i = 0; i < terr->tiles.size(); i++)
+			renderer_world_update_object(terr->tiles[i], terr->tile_local[i] * matrix_world);
 	}
 
 	entity_relationship& re = entities.get<entity_relationship>(entity);

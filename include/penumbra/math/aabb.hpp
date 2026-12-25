@@ -38,14 +38,14 @@ struct basic_aabb
 		return std::abs(maxs.x - mins.x) * std::abs(maxs.z - mins.z) * std::abs(maxs.y - mins.y);
 	}
 
-	[[nodiscard]] constexpr vec3 get_center() const noexcept
+	[[nodiscard]] constexpr Vector<T, 3> get_center() const noexcept
 	{
-		return 0.5f * (mins + maxs);
+		return T(0.5) * (mins + maxs);
 	}
 
-	[[nodiscard]] constexpr vec3 get_extents() const noexcept
+	[[nodiscard]] constexpr Vector<T, 3> get_extents() const noexcept
 	{
-		return 0.5f * (maxs - mins);
+		return T(0.5) * (maxs - mins);
 	}
 
 	[[nodiscard]] bool contains(const basic_aabb<T>& other) const noexcept

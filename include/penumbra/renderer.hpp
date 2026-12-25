@@ -9,6 +9,7 @@
 #include <penumbra/types.hpp>
 
 #include <functional>
+#include <string_view>
 
 namespace penumbra
 {
@@ -50,6 +51,23 @@ using renderLightID = u32;
 
 constexpr u32 RENDER_GPU_PASS_BANK_SIZE = RENDER_GPU_PASS_COUNT * 2;
 constexpr renderViewID RENDER_VIEW_DEFAULT{1};
+
+constexpr std::string_view render_gpu_pass_name(render_gpu_pass pass)
+{
+	switch(pass)
+	{
+	case RENDER_GPU_PASS_FRAME:		return "frame";
+	case RENDER_GPU_PASS_UPDATE:	return "update";
+	case RENDER_GPU_PASS_CULL:		return "vis_cull";
+	case RENDER_GPU_PASS_PREPASS:	return "vis_build";
+	case RENDER_GPU_PASS_SHADOW:	return "shadow";
+	case RENDER_GPU_PASS_RESOLVE:	return "vis_resolve";
+	case RENDER_GPU_PASS_FORWARD:	return "forward";
+	case RENDER_GPU_PASS_BLOOM:		return "bloom";
+	case RENDER_GPU_PASS_COMPOSE:	return "compose";
+	default:						return "unknown";
+	}
+}
 
 struct render_gpu_timings
 {
@@ -116,7 +134,7 @@ struct visbuffer_data
 	uvec2 resolution;
 };
 
-using visbuffer_hook = std::function<void(GPUCommandBuffer&, visbuffer_data, u32)>;
+using visbuffer_hook = std::function<void(GPUCommandBuffer, visbuffer_data, u32)>;
 
 void renderer_init(window_t wnd);
 void renderer_shutdown();
@@ -145,6 +163,10 @@ renderLightID renderer_world_insert_light(const render_light_desc& desc);
 void renderer_world_update_light(renderLightID light, const render_light_desc& desc);
 void renderer_world_set_light_visible(renderLightID light, bool visible);
 void renderer_world_remove_light(renderLightID light);
+
+GPUCommandAllocator renderer_utility_allocator();
+
+u64 renderer_utility_submit(GPUCommandBuffer cmd);
 
 void renderer_hook_visbuffer(const visbuffer_hook& hook);
 

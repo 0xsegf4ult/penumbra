@@ -9,6 +9,7 @@ struct CSInput
 	Ptr<GPUWorldMeshlet, Access.ReadWrite> visible_meshlets;
 	Ptr<uint3, Access.ReadWrite> dispatch_args;
 	uint renderable_count;
+	uint primitive_capacity;
 };
 
 ConstantBuffer<CullingData> culling_data;
@@ -55,9 +56,16 @@ void computeMain(uint DTid : SV_DispatchThreadID, uint Gidx : SV_GroupIndex, uni
 		visible = is_visible(center, radius);
 	}
 
+	uint lod_count = 0;
 	if(visible)
 	{
-		uint lod_count = renderable->pack_bucket_lcount & 0xFFFF;
+		lod_count = renderable->pack_bucket_lcount & 0xFFFF;
+		// lodIndex below clamps to lod_count - 1, which would underflow on zero
+		visible = lod_count > 0;
+	}
+
+	if(visible)
+	{
 		float dist = distance(center.xyz, culling_data.cam_pos.xyz);
 		uint lodIndex = uint(max(1.0 + log(dist / culling_data.lod_base) / log(culling_data.lod_step), 0.0));
 		lodIndex = min(lodIndex + culling_data.lod_bias, lod_count - 1);
@@ -72,8 +80,16 @@ void computeMain(uint DTid : SV_DispatchThreadID, uint Gidx : SV_GroupIndex, uni
 
 		uint first_meshlet;
 		InterlockedAdd(input.counters.visible_meshlets, lod.cluster_count, first_meshlet);
-		
-		for(uint i = 0; i < lod.cluster_count; i++)
+
+		// visible_meshlets holds primitive_capacity entries: an overflowing scene
+		// drops clusters instead of scribbling past the end of the buffer
+		uint write_count = lod.cluster_count;
+		if(first_meshlet >= input.primitive_capacity)
+			write_count = 0;
+		else if(first_meshlet + write_count > input.primitive_capacity)
+			write_count = input.primitive_capacity - first_meshlet;
+
+		for(uint i = 0; i < write_count; i++)
 		{
 			input.visible_meshlets[first_meshlet + i] = meshlet;
 			++meshlet.meshlet_index;

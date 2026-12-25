@@ -38,6 +38,7 @@ target_sources(penumbra PRIVATE
 	core/panic.cpp
 	core/vfs.cpp
 	core/window.cpp
+	gpu/diagnostics.cpp
 	gpu/shader.cpp
 	gpu/vulkan.cpp
 	physics/impl_box3d.cpp
