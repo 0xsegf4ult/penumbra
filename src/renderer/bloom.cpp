@@ -18,9 +18,9 @@ static GPUPipeline bloom_filter_cs;
 
 void renderer_bloom_init(render_bloom_data& data)
 {
-	bloom_hdrfilter_cs = gpu_create_compute_pipeline(load_shader("shaders/bloom_filterHDR"));
+	bloom_hdrfilter_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/bloom_filterHDR"));
 	gpu_set_pipeline_debug_name(bloom_hdrfilter_cs, "bloom_filterHDR");
-	bloom_filter_cs = gpu_create_compute_pipeline(load_shader("shaders/bloom_filter"));
+	bloom_filter_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/bloom_filter"));
 	gpu_set_pipeline_debug_name(bloom_filter_cs, "bloom_filter");
 }
 

@@ -69,13 +69,13 @@ static cvar_t cvar_csm_debug
 
 void renderer_shadow_init(render_shadow_data& data)
 {
-	shadowmap_opaque_pso = gpu_create_graphics_pipeline(load_shader("shaders/shadowmap_opaque"),
+	shadowmap_opaque_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/shadowmap_opaque"),
 	{
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});
 	gpu_set_pipeline_debug_name(shadowmap_opaque_pso, "shadowmap_opaque");
 
-	shadowmap_alphamask_pso = gpu_create_graphics_pipeline(load_shader("shaders/shadowmap_alphamask"),
+	shadowmap_alphamask_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/shadowmap_alphamask"),
 	{
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});

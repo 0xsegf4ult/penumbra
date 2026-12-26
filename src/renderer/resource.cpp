@@ -4,6 +4,10 @@
 #include <penumbra/config.hpp>
 #include <penumbra/log.hpp>
 #include <penumbra/panic.hpp>
+#include <penumbra/resource.hpp>
+#include <penumbra/renderer.hpp>
+#include <penumbra/renderer_geometry.hpp>
+#include <penumbra/renderer_material.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -94,6 +98,204 @@ struct renderer_resource_state
 
 static renderer_resource_state* state = nullptr;
 
+static geometry_resource r_internal_geom_import(const geometry_import_desc& desc)
+{
+	bool is_skinned = desc.vertex_skinned != nullptr;	
+	PENUMBRA_ASSERT((desc.vertex_pos && desc.vertex_uv && desc.vertex_nor_tan) || desc.vertex_skinned);
+        PENUMBRA_ASSERT(desc.index);
+        PENUMBRA_ASSERT(desc.cluster);
+        PENUMBRA_ASSERT(desc.lod); 
+        PENUMBRA_ASSERT(desc.vertex_count);
+        PENUMBRA_ASSERT(desc.index_count);
+        PENUMBRA_ASSERT(desc.cluster_count);
+        PENUMBRA_ASSERT(desc.lod_count);
+	 
+	u32 voff;
+        if(is_skinned)
+        {
+                voff = renderer_geometry_write_skinned(desc.vertex_skinned, desc.vertex_count);
+        }
+        else
+        {
+                voff = renderer_geometry_write_vertices
+                (
+                        desc.vertex_pos,
+                        desc.vertex_uv,
+                        desc.vertex_nor_tan,
+                        desc.vertex_count
+                );
+        }
+
+        u32 ioff = renderer_geometry_write_indices(desc.index, desc.index_count);
+        u32 coff = renderer_geometry_write_clusters(desc.cluster, desc.cluster_count);
+        u32 loff = renderer_geometry_write_lods(desc.lod, desc.lod_count);
+
+	return
+	{
+		voff,
+                desc.vertex_count,
+                ioff,
+                desc.index_count,
+                coff,
+                desc.cluster_count,
+                desc.lod[0].cluster_count,
+                loff,
+                desc.lod_count,
+                desc.sphere,
+                renderer_resource_transfer_syncval() + 1,
+                is_skinned
+	};
+}
+
+static bool geometry_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+{
+	if(hdr_size < sizeof(geometry_resource_header))
+		return false;
+
+	auto* header = reinterpret_cast<const geometry_resource_header*>(hdr);
+
+	bool is_skinned = (header->format == VERTEX_FORMAT_SKINNED);
+
+	u32 vcount = 0;
+	u32 icount = 0;
+	u32 ccount = 0;
+
+	const auto* lod_table = reinterpret_cast<const geom_lod_format*>(data + header->lod_offset);
+	const auto* cluster_table = reinterpret_cast<const geom_cluster_format*>(data + header->cluster_offset);
+
+	for(u32 l = 0; l < header->num_lods; l++)
+	{
+		ccount += lod_table[l].cluster_count;
+		for(u32 i = 0; i < lod_table[l].cluster_count; i++)
+		{
+			u32 coff = i + lod_table[l].cluster_offset;
+			vcount += cluster_table[coff].vertex_count;
+			icount += cluster_table[coff].index_count;
+		}
+	}
+
+	geometry_import_desc import_desc;
+	import_desc.vertex_count = vcount;
+	import_desc.index_count = icount;
+	import_desc.cluster_count = ccount;
+	import_desc.lod_count = header->num_lods;
+	import_desc.sphere = header->sphere;
+	
+	if(is_skinned)
+	{
+		import_desc.vertex_skinned = reinterpret_cast<const geom_skinned_format*>(data + header->vpos_offset);
+	}
+	else
+	{
+		import_desc.vertex_pos = reinterpret_cast<const geom_position_format*>(data + header->vpos_offset);
+		import_desc.vertex_uv = reinterpret_cast<const geom_uv_format*>(data + header->vuv_offset);
+		import_desc.vertex_nor_tan = reinterpret_cast<const geom_nor_tan_format*>(data + header->vnorms_offset);
+	}
+
+	import_desc.index = reinterpret_cast<const geom_index_format*>(data + header->index_offset);
+	import_desc.cluster = reinterpret_cast<const geom_cluster_format*>(data + header->cluster_offset);
+	import_desc.lod = reinterpret_cast<const geom_lod_format*>(data + header->lod_offset);
+
+	*(geometry_resource*)out_buffer = r_internal_geom_import(import_desc);	
+
+	return true;
+}
+
+static bool texture_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+{
+	if(hdr_size < sizeof(texture_resource_header))
+		return false;
+
+	const auto* header = reinterpret_cast<const texture_resource_header*>(hdr);
+	const auto* res_table = reinterpret_cast<const texture_subresource*>(data);
+	
+	u32 tex_size = 0u;
+	u32 num_mips = 0u;
+	u32 num_layers = 0u;
+	for(u32 l = 0; l < header->num_subres; l++)
+	{
+		tex_size += res_table[l].data_size_bytes;
+		num_mips = std::max(num_mips, res_table[l].level + 1);
+		num_layers = std::max(num_layers, res_table[l].layer + 1);
+	}
+
+	GPUTexture tex = gpu_create_texture
+	({
+		.type = num_layers == 6 ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D,
+		.dim = {res_table[0].width, res_table[0].height, 1u},
+		.mip_count = num_mips,
+		.layer_count = num_layers,
+		.format = header->format,
+		.usage = GPU_TEXTURE_SAMPLED
+	});
+
+	u32 data_offset = header->num_subres * sizeof(texture_subresource);
+	renderer_write_texture(tex, {data + data_offset + res_table[0].data_offset, tex_size}, num_mips, num_layers);
+	
+	GPUTextureDescriptor descriptor = gpu_texture_view_descriptor(tex, {.type = num_layers == 6 ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D, .format = header->format});
+
+	auto* res = reinterpret_cast<texture_resource*>(out_buffer);
+	res->texture = tex;
+	res->descriptor = descriptor;
+	res->syncval = renderer_resource_transfer_syncval() + 1;
+
+	return true;
+}
+
+static bool material_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+{
+	if(data_size < sizeof(material_file_format))
+		return false;
+
+	auto* mtl = reinterpret_cast<const material_file_format*>(data);
+
+	material_resource tmp
+	{
+		.factors = mtl->factors,
+		.flags = mtl->flags,
+		.albedo = mtl->albedo ? resource_manager_load_by_id(mtl->albedo) : 0,
+		.mro = mtl->mro ? resource_manager_load_by_id(mtl->mro) : 0,
+		.normalmap = mtl->normalmap ? resource_manager_load_by_id(mtl->normalmap) : 0,
+		.emissive = mtl->emissive ? resource_manager_load_by_id(mtl->emissive) : 0,
+		.clearcoat = mtl->clearcoat
+	};
+	
+	u32 albedo_handle = mtl->albedo ? ((texture_resource*)resource_manager_get(mtl->albedo, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
+	u32 mro_handle = mtl->mro ? ((texture_resource*)resource_manager_get(mtl->mro, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
+	u32 normalmap_handle = mtl->normalmap ? ((texture_resource*)resource_manager_get(mtl->normalmap, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
+	u32 emissive_handle = mtl->emissive ? ((texture_resource*)resource_manager_get(mtl->emissive, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
+
+	*(material_resource*)out_buffer = tmp;
+	renderer_write_material(index, 
+	{
+		.factors = mtl->factors,
+		.flags = mtl->flags,
+		.albedo = albedo_handle,
+		.mro = mro_handle,
+		.normalmap = normalmap_handle,
+		.emissive = emissive_handle,
+		.clearcoat = mtl->clearcoat
+	});
+
+	return true;
+}
+
+static void texture_on_unload(u32 index, u8* data)
+{
+	auto* res = reinterpret_cast<texture_resource*>(data);
+	gpu_destroy_texture(res->texture);
+	gpu_free_descriptor(res->descriptor);
+}
+
+static void material_on_unload(u32 index, u8* data)
+{
+	auto* res = reinterpret_cast<material_resource*>(data);
+	resource_manager_unload(res->albedo);
+	resource_manager_unload(res->mro);
+	resource_manager_unload(res->normalmap);
+	resource_manager_unload(res->emissive);
+}
+
 void renderer_resource_state_init()
 {
 	state = new renderer_resource_state();
@@ -122,6 +324,10 @@ void renderer_resource_state_init()
 
 	state->bone_buffer = gpu_allocate_memory(state->bone_capacity * sizeof(mat4));
 	state->cpu_bones.resize(state->bone_capacity);
+
+	resource_manager_register_pool(RESOURCE_TYPE_GEOMETRY, sizeof(geometry_resource), 65536, geometry_on_load, nullptr);
+	resource_manager_register_pool(RESOURCE_TYPE_TEXTURE, sizeof(texture_resource), 65536, texture_on_load, texture_on_unload);
+	resource_manager_register_pool(RESOURCE_TYPE_MATERIAL, sizeof(material_resource), 65536, material_on_load, material_on_unload);
 }
 
 void renderer_resource_state_shutdown()
@@ -442,6 +648,12 @@ u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count)
 	stream_block.syncval = state->transfer_sync + 1;
 	state->geom_lod_size += count;
 	return offset;
+}
+
+ResourceID renderer_create_runtime_geometry(const geometry_import_desc& desc)
+{	
+	geometry_resource tmp = r_internal_geom_import(desc);
+	return resource_manager_create(RESOURCE_TYPE_GEOMETRY, (const u8*)&tmp);
 }
 
 renderer_geometry_storage renderer_geometry_get_storage()

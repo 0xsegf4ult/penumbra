@@ -8,50 +8,31 @@
 namespace penumbra
 {
 
-struct AnimationFileFormat
+struct animation_resource_header
 {
-	constexpr static u32 fmt_magic = 0x4d4e414c; //FIXME
-	constexpr static u32 fmt_major = 0u;
-	constexpr static u32 fmt_minor = 1u;
-
-	struct Header
-	{
-		u32 magic{fmt_magic};
-		u32 vmajor{fmt_major};
-		u32 vminor{fmt_minor};
-		u32 channel_count;
-		u32 ref_skeleton_offset;
-		u32 channel_table_offset;
-	};
-
-	struct Channel
-	{
-		u32 keyframe_count;
-		u32 timestamp_offset;
-		u32 value_offset;
-		u32 bone;
-		u32 path;
-		u32 interp;
-	};
+	u32 channel_count;
+	u32 ref_skeleton_offset;
+	u32 channel_table_offset;
+	u32 padding;
 };
 
-struct SkeletonFileFormat
+struct animation_resource_channel
 {
-	constexpr static u32 fmt_magic = 0x4c4b534c; //FIXME
-	constexpr static u32 fmt_major = 0u;
-	constexpr static u32 fmt_minor = 1u;
+	u32 keyframe_count;
+	u32 timestamp_offset;
+	u32 value_offset;
+	u32 bone;
+	u32 path;
+	u32 interp;
+};
 
-	struct Header
-	{
-		u32 magic{fmt_magic};
-		u32 vmajor{fmt_major};
-		u32 vminor{fmt_minor};
-		u32 bone_count;
-		u32 name_table_offset;
-		u32 transform_table_offset;
-		u32 parent_table_offset;
-		u32 matrix_table_offset;
-	};
+struct skeleton_resource_header
+{
+	u32 bone_count;
+	u32 name_table_offset;
+	u32 transform_table_offset;
+	u32 parent_table_offset;
+	u32 matrix_table_offset;
 };
 
 enum animation_path_t

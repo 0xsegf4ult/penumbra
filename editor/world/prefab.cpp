@@ -1,4 +1,5 @@
-#include <world/prefab.hpp>
+#include <penumbra/world/manifest.hpp>
+
 #include <world/state.hpp>
 #include <world/components/render.hpp>
 #include <world/components/physics.hpp>
@@ -15,10 +16,11 @@
 #include <fstream>
 #include <map>
 #include <vector>
+#include <functional>
 
 namespace penumbra
 {
-
+/*
 void load_prefab(WorldState& world, const vfs_path& path)
 {
 	auto& graph = world.entities;
@@ -294,6 +296,41 @@ static void export_entity(prefab_exporter_context& ctx, ecs::entity entity, u32 
 	}
 }
 
+/*
+void export_manifest(
+    WorldState& world, 
+    const vfs_path& path, 
+    std::function<void(ecs::entity, void*&, u32&)> extract_logic_blob)
+{
+    std::ofstream out{path, std::ios::binary};
+    
+    // We'll collect data first since we need counts for the header
+    std::vector<StaticMeshEntry> meshes;
+    std::vector<PhysicsEntry> physics;
+    std::vector<EntityEntry> entities;
+    std::vector<std::vector<u8>> blobs;
+
+    // Placeholder: This is where you would iterate `world` and 
+    // populate the vectors based on your ECS components.
+    
+    ManifestHeader header = {};
+    header.magic = 0x42465050;
+    header.version = 2;
+    header.mesh_count = (u32)meshes.size();
+    header.phys_count = (u32)physics.size();
+    header.entity_count = (u32)entities.size();
+    
+    out.write(reinterpret_cast<const char*>(&header), sizeof(ManifestHeader));
+    
+    if(!meshes.empty()) out.write(reinterpret_cast<const char*>(meshes.data()), meshes.size() * sizeof(StaticMeshEntry));
+    if(!physics.empty()) out.write(reinterpret_cast<const char*>(physics.data()), physics.size() * sizeof(PhysicsEntry));
+    
+    for(size_t i = 0; i < entities.size(); ++i) {
+        out.write(reinterpret_cast<const char*>(&entities[i]), sizeof(EntityEntry));
+        if(!blobs[i].empty()) out.write(reinterpret_cast<const char*>(blobs[i].data()), blobs[i].size());
+    }
+}
+*//*
 void export_prefab(WorldState& world, ecs::entity root, const vfs_path& path)
 {
 	std::ofstream out{path, std::ios::binary};
@@ -309,6 +346,7 @@ void export_prefab(WorldState& world, ecs::entity root, const vfs_path& path)
 
 	ctx.out.write((const char*)&header, sizeof(PrefabFileFormat2::Header));
 }
-
+*/
 }
+
 

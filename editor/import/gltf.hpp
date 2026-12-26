@@ -1,6 +1,6 @@
 #pragma once
 
-#include <penumbra/resource/rid.hpp>
+#include <penumbra/resource.hpp>
 #include <penumbra/vfs.hpp>
 #include <penumbra/types.hpp>
 

@@ -7,8 +7,10 @@
 #include <world/components/physics.hpp>
 
 #include <penumbra/math/transform.hpp>
+#include <penumbra/anim.hpp>
 #include <penumbra/ecs.hpp>
 #include <penumbra/physics.hpp>
+#include <penumbra/renderer_material.hpp>
 #include <penumbra/ui.hpp>
 #include <penumbra/types.hpp>
 
@@ -149,46 +151,47 @@ static bool inspect_spot_light(spotlight_component& light)
 	
 static void inspect_material(const ResourceID& rid)
 {
-	auto& mtl = resource_manager_get_material(rid);
+	auto* mtl = (material_resource*)resource_manager_get(rid, RESOURCE_TYPE_MATERIAL);
 
 	if(ImGui::CollapsingHeader("Material"))
 	{
 		bool dirty = false;
 		
-		ImGui::Text("%s", mtl.name.c_str());
+		//FIXME: material asset stores no name
+		ImGui::Text("%s", "material_pbr"); 
 
-		dirty |= ImGui::ColorEdit4("Color factor", &mtl.factors.albedo.x);
-		dirty |= ImGui::DragFloat("Roughness factor", &mtl.factors.roughness, 0.01f, 0.0f, 1.0f);
-		dirty |= ImGui::DragFloat("Metallic factor", &mtl.factors.metallic, 0.01f, 0.0f, 1.0f);
-		dirty |= ImGui::DragFloat("Normal factor", &mtl.factors.normal, 0.01f, 0.0f, 1.0f);
-		dirty |= ImGui::DragFloat("Reflectivity", &mtl.factors.reflectivity, 0.01f, 0.0f, 1.0f);
-		dirty |= ImGui::ColorEdit3("Emissive color", &mtl.factors.emissive.x);
+		dirty |= ImGui::ColorEdit4("Color factor", &mtl->factors.albedo.x);
+		dirty |= ImGui::DragFloat("Roughness factor", &mtl->factors.roughness, 0.01f, 0.0f, 1.0f);
+		dirty |= ImGui::DragFloat("Metallic factor", &mtl->factors.metallic, 0.01f, 0.0f, 1.0f);
+		dirty |= ImGui::DragFloat("Normal factor", &mtl->factors.normal, 0.01f, 0.0f, 1.0f);
+		dirty |= ImGui::DragFloat("Reflectivity", &mtl->factors.reflectivity, 0.01f, 0.0f, 1.0f);
+		dirty |= ImGui::ColorEdit3("Emissive color", &mtl->factors.emissive.x);
 
 		bool has_alpha_cutoff = false;
 
-		if(mtl.flags & MATERIAL_ALPHA_MASK)
+		if(mtl->flags & MATERIAL_ALPHA_MASK)
 		{
 			has_alpha_cutoff = true;
 			ImGui::Text("MATERIAL_FLAG_ALPHA_MASK");
 		}
-		else if(mtl.flags & MATERIAL_ALPHA_BLEND)
+		else if(mtl->flags & MATERIAL_ALPHA_BLEND)
 		{
 			ImGui::Text("MATERIAL_FLAG_ALPHA_BLEND");
 		}
 
 		if(has_alpha_cutoff)
 		{
-			dirty |= ImGui::DragFloat("Alpha threshold", &mtl.factors.alpha_cf, 0.01f, 0.0f, 1.0f);
+			dirty |= ImGui::DragFloat("Alpha threshold", &mtl->factors.alpha_cf, 0.01f, 0.0f, 1.0f);
 		}
 
-		if(mtl.flags & MATERIAL_CLEARCOAT)
+		if(mtl->flags & MATERIAL_CLEARCOAT)
 		{
-			dirty |= ImGui::DragFloat("Clearcoat factor", &mtl.clearcoat.factor, 0.01f, 0.0f, 1.0f);
-			dirty |= ImGui::DragFloat("Clearcoat roughness factor", &mtl.clearcoat.roughness_factor, 0.01f, 0.0f, 1.0f);
+			dirty |= ImGui::DragFloat("Clearcoat factor", &mtl->clearcoat.factor, 0.01f, 0.0f, 1.0f);
+			dirty |= ImGui::DragFloat("Clearcoat roughness factor", &mtl->clearcoat.roughness_factor, 0.01f, 0.0f, 1.0f);
 		}
 
-		if(dirty)
-			resource_manager_sync_material(rid);
+//		if(dirty)
+			//resource_manager_sync_material(rid);
 	}
 }
 
@@ -203,7 +206,7 @@ static void inspect_animation(animation_component& anim)
 			if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("resource_payload"))
 			{
 				ResourceID rid = *reinterpret_cast<ResourceID*>(payload->Data);
-				if(resource_get_type(rid) == RESOURCE_TYPE_ANIMATION && resource_get_handle(rid))
+				if(resource_id_type(rid) == RESOURCE_TYPE_ANIMATION && resource_id_handle(rid))
 				{
 					anim.animation = rid;
 				}
@@ -213,14 +216,14 @@ static void inspect_animation(animation_component& anim)
 		
 		if(ImGui::IsItemDeactivatedAfterEdit())
 		{
-			anim.animation = resource_manager_load_animation(vfs_path{"anim"} / anim_name);
+			anim.animation = resource_manager_load(vfs_path{"anim"} / anim_name);
 		}
 		
-		if(resource_get_handle(anim.animation))
+		if(resource_id_handle(anim.animation))
 		{
-			animation_resource& res = resource_manager_get_animation(anim.animation);
-			anim_name = res.name;
-			ImGui::SliderFloat("Time", &anim.cur_time, res.start_time, res.end_time, "%.3fs");
+			auto* res = (animation_resource*)resource_manager_get(anim.animation, RESOURCE_TYPE_ANIMATION);
+			anim_name = res->name;
+			ImGui::SliderFloat("Time", &anim.cur_time, res->start_time, res->end_time, "%.3fs");
 		
 			if(ImGui::Button(anim.running ? "Stop" : "Start"))
 				anim.running = !anim.running;
@@ -377,7 +380,7 @@ void Inspector::on_draw()
 	
 	if(robj)
 	{
-		if(resource_get_handle(robj->material))
+		if(resource_id_handle(robj->material))
 			inspect_material(robj->material);
 	}
 	

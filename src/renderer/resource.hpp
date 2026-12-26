@@ -1,28 +1,17 @@
 #pragma once
 
-#include <penumbra/resource/geometry.hpp>
-#include <penumbra/resource/material.hpp>
 #include <penumbra/math/matrix.hpp>
 #include <penumbra/math/vector.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/types.hpp>
+#include <penumbra/renderer_geometry.hpp>
+#include <penumbra/renderer_material.hpp>
+#include <penumbra/resource.hpp>
 #include <span>
 
 namespace penumbra
 {
 
-struct render_material_data
-{
-	material_factors factors{};
-	u32 flags{0u};
-
-	u32 albedo{0u};
-	u32 mro{0u};
-	u32 normalmap{0u};
-	u32 emissive{0u};
-
-	clearcoat_info clearcoat{};
-};
 
 struct renderer_geometry_storage
 {
@@ -46,7 +35,6 @@ struct renderer_skinned_geometry_instance
 
 void renderer_resource_state_init();
 void renderer_resource_state_shutdown();
-u64 renderer_resource_transfer_syncval();
 void renderer_resource_copy_async();
 
 void renderer_staging_begin_frame(u32 frame);
@@ -57,8 +45,6 @@ u32 renderer_geometry_write_skinned(const geom_skinned_format* data, u32 count);
 u32 renderer_geometry_write_indices(const geom_index_format* data, u32 count);
 u32 renderer_geometry_write_clusters(const geom_cluster_format* data, u32 count);
 u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count);
-void renderer_write_texture(GPUTexture texture, std::span<const u8> data, u32 num_mips, u32 num_layers);
-void renderer_write_material(u32 offset, const render_material_data& data);
 void renderer_write_bones(u32 offset, const mat4* data, u16 count);
 
 renderer_skinned_geometry_instance renderer_geometry_instantiate_skin(u32 vertex_offset, u32 vertex_count, u16 bone_count);

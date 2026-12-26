@@ -21,6 +21,7 @@
 #include <penumbra/renderer.hpp>
 #include <penumbra/window.hpp>
 #include <penumbra/ui.hpp>
+#include <penumbra/anim.hpp>
 
 #include <tracy/Tracy.hpp>
 
@@ -48,7 +49,7 @@ Editor::Editor(window_t wnd, WorldState* ws, int argc, const char** argv) : wind
 /*
 	qmap_import_context import_ctx{world};
 	import_qmap(import_ctx, def_prefab);*/
-	load_prefab(*world, def_prefab);
+	//load_prefab(*world, def_prefab);
 }
 
 Editor::~Editor()
@@ -91,20 +92,20 @@ void Editor::variable_update(double dt)
 
 	for(auto [entity, anim] : world->entities.view<animation_component>().each())
 	{
-		if(!resource_get_handle(anim.animation))
+		if(!resource_id_handle(anim.animation))
 			continue;
 
-		animation_resource& res = resource_manager_get_animation(anim.animation);
+		auto* res = (animation_resource*)resource_manager_get(anim.animation, RESOURCE_TYPE_ANIMATION);
 
 		if(anim.running)
 			anim.cur_time += dt;
 
-		if(anim.cur_time > res.end_time)
+		if(anim.cur_time > res->end_time)
 		{
 			if(!anim.loop)
 				anim.running = false;
 
-			anim.cur_time -= res.end_time;
+			anim.cur_time -= res->end_time;
 		}
 	}
 
@@ -113,24 +114,24 @@ void Editor::variable_update(double dt)
 
 	for(auto [entity, transform, r_obj, r_skel] : world->entities.view<Transform, render_object_component, render_skeleton_component>().each())
 	{
-		if(!resource_get_handle(r_skel.skeleton))
+		if(!resource_id_handle(r_skel.skeleton))
 			continue;
 
-		auto& skeleton = resource_manager_get_skeleton(r_skel.skeleton);
-		assert(skeleton.bone_count < 64);
+		auto* skeleton = (skeleton_resource*)resource_manager_get(r_skel.skeleton, RESOURCE_TYPE_SKELETON);
+		assert(skeleton->bone_count < 64);
 		
-		for(u32 i = 0; i < skeleton.bone_count; i++)
-			tmp_bone_ls[i] = skeleton.bone_transforms[i];
+		for(u32 i = 0; i < skeleton->bone_count; i++)
+			tmp_bone_ls[i] = skeleton->bone_transforms[i];
 
 		auto* anim_c = world->entities.try_get<animation_component>(entity);
 		if(!anim_c)
 			anim_c = world->entities.try_get<animation_component>(world->entities.get<entity_relationship>(entity).parent);
 
-		if(anim_c && resource_get_handle(anim_c->animation))
+		if(anim_c && resource_id_handle(anim_c->animation))
 		{
-			animation_resource& anim = resource_manager_get_animation(anim_c->animation);
+			auto* anim = (animation_resource*)resource_manager_get(anim_c->animation, RESOURCE_TYPE_ANIMATION);
 			
-			for(auto& channel : anim.channels)
+			for(auto& channel : anim->channels)
 			{
 				for(u32 i = 0u; i < channel.timestamps.size() - 1; i++)
 				{
@@ -154,18 +155,18 @@ void Editor::variable_update(double dt)
 			}
 		}
 
-		for(u32 i = 0; i < skeleton.bone_count; i++)
+		for(u32 i = 0; i < skeleton->bone_count; i++)
 		{
-			if(skeleton.bone_parents[i] > 0)
-				tmp_bone_ws[i] = tmp_bone_ls[i].as_matrix() * tmp_bone_ws[skeleton.bone_parents[i] - 1];
+			if(skeleton->bone_parents[i] > 0)
+				tmp_bone_ws[i] = tmp_bone_ls[i].as_matrix() * tmp_bone_ws[skeleton->bone_parents[i] - 1];
 			else
 				tmp_bone_ws[i] = tmp_bone_ls[i].as_matrix();
 		}
 
-		for(u32 i = 0; i < skeleton.bone_count; i++)
-			tmp_bone_ws[i] = skeleton.bone_inv_bind_matrices[i] * tmp_bone_ws[i];
+		for(u32 i = 0; i < skeleton->bone_count; i++)
+			tmp_bone_ws[i] = skeleton->bone_inv_bind_matrices[i] * tmp_bone_ws[i];
 
-		renderer_world_update_skin(r_obj.renderer_objectID, &tmp_bone_ws[0], skeleton.bone_count);
+		renderer_world_update_skin(r_obj.renderer_objectID, &tmp_bone_ws[0], skeleton->bone_count);
 	}
 }
 

@@ -47,6 +47,7 @@ struct VisbufferConstants
 	float exposure;
 	float ambient_factor;
 	ResourceHandle<Texture2D<float2>> brdf;
+	ResourceHandle<TextureCube<float3>> env;
 	ResourceHandle<TextureCube<float3>> irradiance;
 	ResourceHandle<TextureCube<float3>> prefiltered;
 	

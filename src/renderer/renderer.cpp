@@ -285,7 +285,7 @@ void renderer_init(window_t wnd)
 	renderer_transparent_init();
 	renderer_bloom_init(renderer->bloom_data);
 
-	renderer->hdr_compose_pso = gpu_create_graphics_pipeline(load_shader("shaders/hdr_compose"),
+	renderer->hdr_compose_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/hdr_compose"),
 	{
 		.color_targets = {GPU_FORMAT_BGRA8_SRGB}
 	});
@@ -360,7 +360,8 @@ void renderer_next_frame()
 	if(renderer->render_resolution != renderer->last_render_resolution)
 	{
 		renderer->last_render_resolution = renderer->render_resolution;
-		gpu_wait_queue(GPU_QUEUE_GRAPHICS, renderer->gfx_queue_frames[renderer->frame_index]);
+		gpu_wait_idle();
+		//gpu_wait_queue(GPU_QUEUE_GRAPHICS, renderer->gfx_queue_frames[renderer->frame_index]);
 
 	  	//FIXME: defer old framebuffer destruction, no need to wait for queue idle
 		renderer_cleanup_rendertargets();
@@ -409,6 +410,7 @@ static void renderer_prepare_visbuffer()
 	vbconst->light_direction = vec4{renderer->env.light_direction, 0.0f};
 	vbconst->light_color = vec4{renderer->env.light_color * renderer->env.light_intensity, 0.0f};
 	vbconst->ambient_factor = renderer->env.ambient_intensity;
+	vbconst->env_sky_handle = renderer->env.envmap.sky.handle;
 	vbconst->env_irradiance_handle = renderer->env.envmap.irradiance.handle;
 	vbconst->env_prefiltered_handle = renderer->env.envmap.prefiltered.handle;
 	vbconst->csm_cbias = renderer->shadow_data.csm_cbias;

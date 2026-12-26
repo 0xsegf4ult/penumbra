@@ -13,7 +13,7 @@ static GPUTexture brdflut_tex;
 
 GPUTextureDescriptor renderer_brdf_init()
 {
-	brdflut_pso = gpu_create_graphics_pipeline(load_shader("shaders/brdflut"),
+	brdflut_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/brdflut"),
 	{
 		.color_targets = {GPU_FORMAT_RG16_SFLOAT}
 	});

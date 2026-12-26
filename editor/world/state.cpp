@@ -7,6 +7,7 @@
 #include <penumbra/ecs.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/resource.hpp>
+#include <penumbra/renderer_material.hpp>
 #include <penumbra/math/transform.hpp>
 #include <penumbra/types.hpp>
 #include <tracy/Tracy.hpp>
@@ -86,8 +87,8 @@ WorldState::WorldState()
 	add_entity_as_child(entities, root, env);
 	entities.emplace<directional_light_component>(env, vec3{-0.14f, -0.3f, -0.3f}, vec3{0.68f, 0.53f, 0.46f}, 38000.0f);
 
-	env_day = load_envmap("hdri/kloppenheim");
-	env_night = load_envmap("hdri/kloppenheim_night");
+	env_day = load_envmap("common://kloppenheim");
+	//env_night = load_envmap("hdri/kloppenheim_night");
 	set_night(false);
 }
 
@@ -106,8 +107,9 @@ ecs::entity WorldState::spawn(std::string_view name)
 
 void WorldState::set_envmap(const EnvironmentMap& envmap)
 {
-	r_envmap.irradiance = resource_manager_get_texture(envmap.irradiance).descriptor;
-	r_envmap.prefiltered = resource_manager_get_texture(envmap.prefiltered).descriptor;
+	r_envmap.sky = ((texture_resource*)resource_manager_get(envmap.sky, RESOURCE_TYPE_TEXTURE))->descriptor;
+	r_envmap.irradiance = ((texture_resource*)resource_manager_get(envmap.irradiance, RESOURCE_TYPE_TEXTURE))->descriptor;
+	r_envmap.prefiltered = ((texture_resource*)resource_manager_get(envmap.prefiltered, RESOURCE_TYPE_TEXTURE))->descriptor;
 }
 
 void WorldState::set_night(bool state)

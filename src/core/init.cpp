@@ -39,12 +39,17 @@ bool penumbra_init(const penumbra_init_config& cfg)
 	cvar_register(&tickrate);
 
 	vfs_init();
+	vfs_mount("engine.pkg"); 
 	cmd_init();
 
 	if(subsystems & PENUMBRA_SUBSYSTEM_WINDOW)
 		wm_init();
 	if(subsystems & PENUMBRA_SUBSYSTEM_INPUT)
 		input_init();
+	
+	if(subsystems & PENUMBRA_SUBSYSTEM_RESOURCE)
+		resource_manager_init();
+	
 	if(subsystems & PENUMBRA_SUBSYSTEM_AUDIO)
 		audio_init();
 
@@ -57,9 +62,6 @@ bool penumbra_init(const penumbra_init_config& cfg)
 	if(subsystems & PENUMBRA_SUBSYSTEM_UI)
 		ui::device_overlay_init();
 	
-	if(subsystems & PENUMBRA_SUBSYSTEM_RESOURCE)
-		resource_manager_init();
-
 	if(subsystems & PENUMBRA_SUBSYSTEM_PHYSICS)
 		physics_init();
 

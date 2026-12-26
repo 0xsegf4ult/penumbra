@@ -4,6 +4,7 @@
 #include <penumbra/math/transform.hpp>
 #include <penumbra/ecs.hpp>
 #include <penumbra/resource.hpp>
+#include <penumbra/renderer_material.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/log.hpp>
 #include <penumbra/types.hpp>
@@ -145,7 +146,7 @@ static ResourceID get_cached_texture(gltf_import_context& ctx, fastgltf::Asset& 
 		}
 	}, image.data);
 	
-	if(resource_get_handle(rid))
+	if(resource_id_handle(rid))
 		ctx.texture_map[texture.imageIndex.value()] = rid;
 	else
 		log::warn("import_gtlf: failed to load texture {}", texname);
@@ -176,28 +177,36 @@ static ResourceID get_cached_material(gltf_import_context& ctx, fastgltf::Asset&
 		mtl_flags |= MATERIAL_DOUBLE_SIDED;
 
 	ResourceID albedo{};
+	u32 albedo_handle = 0;
 	if(material.pbrData.baseColorTexture.has_value())
 	{
 		auto& texture = gltf.textures[material.pbrData.baseColorTexture.value().textureIndex];
 		albedo = get_cached_texture(ctx, gltf, texture, index, IMPORT_TEXTURE_ALBEDO);
+		albedo_handle = ((texture_resource*)resource_manager_get(albedo, RESOURCE_TYPE_TEXTURE))->descriptor.handle;
 	}
 	ResourceID mro{};
+	u32 mro_handle = 0;
 	if(material.pbrData.metallicRoughnessTexture.has_value())
 	{
 		auto& texture = gltf.textures[material.pbrData.metallicRoughnessTexture.value().textureIndex];
 		mro = get_cached_texture(ctx, gltf, texture, index, IMPORT_TEXTURE_MRO);
+		mro_handle = ((texture_resource*)resource_manager_get(mro, RESOURCE_TYPE_TEXTURE))->descriptor.handle;
 	}
 	ResourceID normalmap{};
+	u32 normalmap_handle = 0;
 	if(material.normalTexture.has_value())
 	{
 		auto& texture = gltf.textures[material.normalTexture.value().textureIndex];
 		normalmap = get_cached_texture(ctx, gltf, texture, index, IMPORT_TEXTURE_NORMALMAP);
+		normalmap_handle = ((texture_resource*)resource_manager_get(normalmap, RESOURCE_TYPE_TEXTURE))->descriptor.handle;
 	}
 	ResourceID emissive{};
+	u32 emissive_handle = 0;
 	if(material.emissiveTexture.has_value())
 	{
 		auto& texture = gltf.textures[material.emissiveTexture.value().textureIndex];
 		emissive = get_cached_texture(ctx, gltf, texture, index, IMPORT_TEXTURE_EMISSIVE);
+		emissive_handle = ((texture_resource*)resource_manager_get(emissive, RESOURCE_TYPE_TEXTURE))->descriptor.handle;
 	}
 
 	if(material.anisotropy.get())
@@ -222,9 +231,9 @@ static ResourceID get_cached_material(gltf_import_context& ctx, fastgltf::Asset&
 		mtl_flags |= MATERIAL_CLEARCOAT;
 	}
 
-	auto rid = resource_manager_import_material
-	(material_resource{
-		.name{material.name},
+	material_resource tmp
+	{
+		//.name{material.name},
 		.factors = 
 		{
 			.albedo = vec4{material.pbrData.baseColorFactor.x(), material.pbrData.baseColorFactor.y(), material.pbrData.baseColorFactor.z(), material.pbrData.baseColorFactor.w()},
@@ -241,8 +250,23 @@ static ResourceID get_cached_material(gltf_import_context& ctx, fastgltf::Asset&
 		.normalmap = normalmap,
 		.emissive = emissive,
 		.clearcoat = clearcoat_desc
-	});
+	};
+
+
+	auto rid = resource_manager_create(RESOURCE_TYPE_MATERIAL, (const u8*)&tmp);
 	ctx.material_map[index] = rid;
+	
+	renderer_write_material(resource_id_handle(rid),
+	{
+		.factors = tmp.factors,
+		.flags = tmp.flags,
+		.albedo = albedo_handle,
+		.mro = mro_handle,
+		.normalmap = normalmap_handle,
+		.emissive = emissive_handle,
+		.clearcoat = tmp.clearcoat
+	});
+	
 	return rid;
 }
 
@@ -351,7 +375,7 @@ static void parse_gltf_mesh(gltf_import_context& ctx, fastgltf::Asset& gltf, siz
 	auto& primitives = get_cached_mesh(ctx, gltf, index);
 
 	auto pcount = primitives.size();
-	if(pcount == 1 && resource_get_handle(primitives[0].geometry))
+	if(pcount == 1 && resource_id_handle(primitives[0].geometry))
 	{
 		auto rd_object = renderer_world_insert_object
 		({
@@ -361,7 +385,7 @@ static void parse_gltf_mesh(gltf_import_context& ctx, fastgltf::Asset& gltf, siz
 			skeleton,
 		});
 		
-		if(resource_get_handle(skeleton))
+		if(resource_id_handle(skeleton))
 			ctx.world->entities.emplace<render_skeleton_component>(parent, skeleton);
 
 		ctx.world->entities.emplace<render_object_component>(parent, primitives[0].geometry, primitives[0].material, rd_object);
@@ -375,7 +399,7 @@ static void parse_gltf_mesh(gltf_import_context& ctx, fastgltf::Asset& gltf, siz
 		add_entity_as_child(ctx.world->entities, parent, p_ent);
 		ctx.world->entities.emplace_or_replace<Transform>(p_ent, ntx);
 	
-		if(!resource_get_handle(primitives[i].geometry))
+		if(!resource_id_handle(primitives[i].geometry))
 			continue;
 
 		auto rd_object = renderer_world_insert_object
@@ -386,7 +410,7 @@ static void parse_gltf_mesh(gltf_import_context& ctx, fastgltf::Asset& gltf, siz
 			skeleton
 		});
 
-		if(resource_get_handle(skeleton))
+		if(resource_id_handle(skeleton))
 			ctx.world->entities.emplace<render_skeleton_component>(p_ent, skeleton);
 
 		ctx.world->entities.emplace<render_object_component>(p_ent, primitives[i].geometry, primitives[i].material, rd_object);

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <penumbra/resource/rid.hpp>
-#include <penumbra/resource/geometry.hpp>
+#include <penumbra/renderer_geometry.hpp>
+#include <penumbra/resource.hpp>
 #include <penumbra/math/vector.hpp>
 #include <penumbra/types.hpp>
 

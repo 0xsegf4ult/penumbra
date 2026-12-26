@@ -2,12 +2,14 @@
 #include <penumbra/panic.hpp>
 #include <penumbra/log.hpp>
 #include <penumbra/types.hpp>
+#include <penumbra/hash.hpp>
 
 #include <bit>
 #include <expected>
 #include <filesystem>
 #include <mutex>
 #include <shared_mutex>
+#include <unordered_map>
 #include <vector>
 
 #if defined __linux__
@@ -34,28 +36,72 @@ struct file_t
 	HANDLE map;
 	#endif
 	size_t size;
-	u8* mapped;
-	bool rw;
+	const u8* mapped;
+};
+
+struct package_entry
+{
+	u64 id;
+	u64 offset;
+	u64 size;
+	u32 flags;
+	u32 padding;
+};
+
+struct package_header
+{
+	u32 magic; // 0x50474B50 -> PKGP
+	u32 version;
+	u64 entry_count;
+	u64 index_offset;
+};
+
+struct mount_t
+{
+	vfs_slice backing;
+	const package_entry* index;
+	u64 entry_count;
 };
 
 struct vfs_context_t
 {
 	std::vector<file_t> table;
 	std::vector<u64> bitmap;
+	std::unordered_map<std::string, mount_t> mounts;
 	std::shared_mutex lock;
 };
+
 static vfs_context_t* context = nullptr;
+
+void vfs_mount(const vfs_path& physical_path)
+{
+	vfs_slice pkg = vfs_open(physical_path);
+	if(!pkg.data)
+	{
+		log::error("vfs: failed to open [{}]", physical_path.string());
+		return;
+	}
+
+	const auto* header = reinterpret_cast<const package_header*>(pkg.data);
+	if(header->magic != 0x50474B50)
+	{
+		log::error("vfs: invalid magic in [{}]", physical_path.string());
+		vfs_close(pkg);
+		return;
+	}
+
+	context->mounts[physical_path.stem().string()] = {
+		.backing = pkg,
+		.index = reinterpret_cast<const package_entry*>(pkg.data + header->index_offset),
+		.entry_count = header->entry_count
+	};
+
+	log::info("vfs: mounted {}", physical_path.string());
+}
 
 void vfs_init()
 {
 	context = new vfs_context_t();
-
-	#if defined __linux__
-	struct rlimit lim;
-	getrlimit(RLIMIT_NOFILE, &lim);
-	lim.rlim_cur = 65536;
-	setrlimit(RLIMIT_NOFILE, &lim);
-	#endif
 
 	context->table.resize(65536);
 	context->bitmap.resize(65536 / 64);
@@ -66,10 +112,13 @@ void vfs_init()
 
 void vfs_shutdown()
 {
+	for(auto& [path, pkg] : context->mounts)
+		vfs_close(pkg.backing);
+
 	delete context;
 }
 
-static vfs_fd get_free_fd()
+static s32 get_free_fd()
 {
 	std::unique_lock<std::shared_mutex> r_lock{context->lock};
 
@@ -88,7 +137,7 @@ static vfs_fd get_free_fd()
 	return -1;
 }
 
-static void release_fd(vfs_fd fd)
+static void release_fd(s32 fd)
 {
 	std::unique_lock<std::shared_mutex> w_lock{context->lock};
 
@@ -97,11 +146,24 @@ static void release_fd(vfs_fd fd)
 	context->bitmap[bmp_offset] |= (1ull << bit_offset);
 }
 
-vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
-{
-	vfs_fd handle = get_free_fd();
+vfs_slice vfs_open(const vfs_path& p)
+{		
+	u64 id = fnv1a_hash(p.string());
+	for(auto& [prefix, mount] : context->mounts) 
+    	{
+        	if(p.string().starts_with(prefix)) 
+		{
+			for(u64 i = 0; i < mount.entry_count; ++i) 
+			{
+			    if(mount.index[i].id == id) 
+            			return {mount.backing.data + mount.index[i].offset, mount.index[i].size, 0};
+			}
+       		}
+    	}
+
+	s32 handle = get_free_fd();
 	if(handle < 0)
-		return handle;
+		return {};
 
 	file_t& f = context->table[handle];
 	f.size = 0;
@@ -110,10 +172,10 @@ vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
 	f.map = 0;
 	#endif
 
-	auto fail = [&]() -> vfs_fd
+	auto fail = [&]() -> vfs_slice
 	{
 		release_fd(handle);
-		return -1;
+		return {};
 	};
 
 	if(!std::filesystem::exists(p))
@@ -124,22 +186,7 @@ vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
 
 	#if defined __linux__
 
-	mode_t native_mode = 0;
-	int prot = PROT_READ;
-	switch(mode)
-	{
-	case VFS_ACCESS_READ:
-		native_mode = O_RDONLY;
-		f.rw = false;
-		break;
-	case VFS_ACCESS_RW:
-		native_mode = O_RDWR;
-		prot |= PROT_WRITE;
-		f.rw = true;
-		break;
-	}
-
-	f.fd = open(p.c_str(), native_mode);
+	f.fd = open(p.c_str(), O_RDONLY);
 	if(f.fd < 0)
 	{
 		std::perror("vfs_open: open() failed");
@@ -157,7 +204,7 @@ vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
 
 	if(f.size > 0)
 	{
-		f.mapped = reinterpret_cast<u8*>(mmap(nullptr, f.size, prot, MAP_PRIVATE, f.fd, 0));
+		f.mapped = reinterpret_cast<const u8*>(mmap(nullptr, f.size, PROT_READ, MAP_PRIVATE, f.fd, 0));
 		if(f.mapped == MAP_FAILED)
 		{
 			std::perror("vfs_open: mmap() failed");
@@ -167,11 +214,6 @@ vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
 		}
 	}
 	#elif defined _WIN32
-
-	if(mode != VFS_ACCESS_READ)
-		panic("vfs_open: unimplemented access mode");
-
-	f.rw = false;
 
 	f.fd = CreateFileW
 	(
@@ -238,15 +280,18 @@ vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode)
 	static_assert(false, "vfs_open not implemented");
 	#endif
 
-	return handle;
+	return {f.mapped, f.size, static_cast<u32>(handle) + 1};
 }
 
-void vfs_close(vfs_fd fd)
+void vfs_close(vfs_slice file)
 {
-	file_t& f = context->table[fd];
+	if(!file.vfs_slot)
+		return;
+
+	file_t& f = context->table[file.vfs_slot - 1];
 	#if defined __linux__
 	if(f.mapped)
-		munmap(f.mapped, f.size);
+		munmap((void*)f.mapped, f.size);
 	close(f.fd);
 	#elif defined _WIN32
 	if(f.mapped)
@@ -258,25 +303,23 @@ void vfs_close(vfs_fd fd)
 	static_assert(false, "vfs_close not implemented");
 	#endif
 
-	release_fd(fd);
+	release_fd(file.vfs_slot - 1);
 }
 
-const u8* vfs_map(vfs_fd fd)
+vfs_slice vfs_open_by_id(u64 id)
 {
-	std::scoped_lock<std::shared_mutex> r_lock{context->lock};
-	return std::bit_cast<const u8*>(context->table[fd].mapped);
-}
+    for(auto& [prefix, mount] : context->mounts) 
+    {
+        for(u64 i = 0; i < mount.entry_count; ++i) 
+	{
+            if(mount.index[i].id == id) 
+	    {
+                return {mount.backing.data + mount.index[i].offset, mount.index[i].size, 0};
+            }
+        }
+    }
 
-u8* vfs_map_rw(vfs_fd fd)
-{
-	std::scoped_lock<std::shared_mutex> r_lock{context->lock};
-	return context->table[fd].mapped;
-}
-
-size_t vfs_size(vfs_fd fd)
-{
-	std::shared_lock<std::shared_mutex> r_lock{context->lock};
-	return context->table[fd].size;
+    return {};
 }
 
 }

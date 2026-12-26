@@ -180,16 +180,16 @@ static void exec_cmd_cb(cmd_args_t args)
 		return;
 	}
 
-	vfs_fd file = vfs_open(vfs_path(args[0]), VFS_ACCESS_READ);
-	if(file < 0)
+	auto file = vfs_open(vfs_path(args[0]));
+	if(!file.data)
 	{
 		console_print(std::format("exec: could not open {}\n", args[0]));
 		return;
 	}
 
 	exec_depth++;
-	if(auto size = vfs_size(file); size > 0)
-		cmd_executescript({reinterpret_cast<const char*>(vfs_map(file)), size});
+	if(file.size)
+		cmd_executescript({reinterpret_cast<const char*>(file.data), file.size});
 	exec_depth--;
 	vfs_close(file);
 }

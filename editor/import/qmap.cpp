@@ -179,15 +179,15 @@ static bool qmap_parse(parser_context& ctx)
 
 bool import_qmap(qmap_import_context& ctx, const vfs_path& path)
 {
-	auto map_file = vfs_open(path, VFS_ACCESS_READ);
-	if(map_file < 0)
+	auto map_file = vfs_open(path);
+	if(!map_file.data)
 	{
 		log::warn("import_qmap[{}] failed: could not open file", path.string());
 		return false;
 	}
 
 	parser_context pctx;
-	pctx.data = reinterpret_cast<const char*>(vfs_map(map_file));
+	pctx.data = reinterpret_cast<const char*>(map_file.data);
 	pctx.script_p = pctx.data;
 	pctx.scriptline = 1;
 

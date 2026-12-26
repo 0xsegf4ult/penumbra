@@ -2,6 +2,8 @@
 #include <penumbra/math/vector.hpp>
 #include <penumbra/math/utility.hpp>
 #include <penumbra/gpu.hpp>
+#include <penumbra/renderer.hpp>
+#include <penumbra/renderer_material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/types.hpp>
 
@@ -415,15 +417,21 @@ ResourceID import_texture(std::string_view name, import_texture_type type, std::
 		}
 	}
 
-	return resource_manager_import_texture(name, 
-	{
+	texture_resource tmp{};
+	tmp.texture = gpu_create_texture
+	({
 		.type = (num_layers) == 6 ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D,
 		.dim = {dim.w, dim.h, 1u},
 		.mip_count = num_mips,
 		.layer_count = num_layers,
 		.format = dst_fmt,
 		.usage = GPU_TEXTURE_SAMPLED
-	}, {reinterpret_cast<const u8*>(encode_buffer.data()), dest_size});
+	});
+	renderer_write_texture(tmp.texture, {reinterpret_cast<const u8*>(encode_buffer.data()), dest_size}, num_mips, num_layers);
+	tmp.descriptor = gpu_texture_view_descriptor(tmp.texture, {.type = (num_layers == 6) ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D, .format = dst_fmt});
+	tmp.syncval = renderer_resource_transfer_syncval();
+
+	return resource_manager_create(RESOURCE_TYPE_TEXTURE, (const u8*)&tmp); 
 }
 
 }

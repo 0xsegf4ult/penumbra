@@ -11,19 +11,19 @@ void vfs_init();
 void vfs_shutdown();
 
 using vfs_path = std::filesystem::path;
-using vfs_fd = s32;
 
-enum vfs_access_t
+struct vfs_slice
 {
-	VFS_ACCESS_READ = 0x1,
-	VFS_ACCESS_RW	= 0x2,
+	const u8* data;
+	u64 size;
+	u32 vfs_slot; // 0 - mapped from pkg; >0 - backed by open file 	
 };
 
-vfs_fd vfs_open(const vfs_path& p, vfs_access_t mode);
-void vfs_close(vfs_fd fd);
+void vfs_mount(const vfs_path& physical_path);
 
-const u8* vfs_map(vfs_fd fd);
-u8* vfs_map_rw(vfs_fd fd);
-size_t vfs_size(vfs_fd fd);
+vfs_slice vfs_open(const vfs_path& path);
+vfs_slice vfs_open_by_id(u64 id);
+
+void vfs_close(vfs_slice file);
 
 }

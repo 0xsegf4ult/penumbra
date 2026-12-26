@@ -5,6 +5,9 @@
 #include <penumbra/shader.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/resource.hpp>
+#include <penumbra/renderer_geometry.hpp>
+#include <penumbra/renderer_material.hpp>
+#include <penumbra/anim.hpp>
 #include <penumbra/config.hpp>
 #include <penumbra/cvar.hpp>
 #include <penumbra/log.hpp>
@@ -224,11 +227,11 @@ void renderer_world_init()
 	cvar_register(&frcull_cv);
 	cvar_register(&ctcull_cv);
 
-	skinning_cs = gpu_create_compute_pipeline(load_shader("shaders/geometry_skinning"));
+	skinning_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/geometry_skinning"));
 	gpu_set_pipeline_debug_name(skinning_cs, "geometry_skinning");
-	vis_phase1_cs = gpu_create_compute_pipeline(load_shader("shaders/vis_phase1"));
+	vis_phase1_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/vis_phase1"));
 	gpu_set_pipeline_debug_name(vis_phase1_cs, "vis_phase1");
-	vis_phase2_cs = gpu_create_compute_pipeline(load_shader("shaders/vis_phase2"));
+	vis_phase2_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/vis_phase2"));
 	gpu_set_pipeline_debug_name(vis_phase2_cs, "vis_phase2");
 
 	world->objects = gpu_allocate_memory(sizeof(render_object_data) * world->object_capacity);
@@ -511,14 +514,14 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 {
 	ZoneScoped;
 
-	if(!resource_get_handle(desc.geometry))
+	if(!resource_id_handle(desc.geometry))
 	{
 		log::warn("render_world: invalid geometry resource on object insert");
 		return renderObjectID{0};
 	}
 
-	auto& geom_data = resource_manager_get_geometry(desc.geometry);
-	if(!geom_data.lod_count)
+	auto* geom_data = (geometry_resource*)resource_manager_get(desc.geometry, RESOURCE_TYPE_GEOMETRY);
+	if(!geom_data->lod_count)
 	{
 		log::warn("render_world: geometry has no LODs on object insert");
 		return renderObjectID{0};
@@ -544,12 +547,12 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 	const vec3 scale = {desc.transform.row(0u).magnitude(), desc.transform.row(1u).magnitude(), desc.transform.row(2u).magnitude()};
 	obj->cull_scale = std::max(std::max(std::abs(scale.x), std::abs(scale.y)), std::abs(scale.z));
 
-	bool is_skinned = resource_get_handle(desc.skeleton);
+	bool is_skinned = resource_id_handle(desc.skeleton);
 	
-	u32 vtx_offset = geom_data.vertex_offset;
+	u32 vtx_offset = geom_data->vertex_offset;
 	if(is_skinned)
 	{
-		auto sg_instance = renderer_geometry_instantiate_skin(vtx_offset, geom_data.vertex_count, resource_manager_get_skeleton(desc.skeleton).bone_count);
+		auto sg_instance = renderer_geometry_instantiate_skin(vtx_offset, geom_data->vertex_count, ((skeleton_resource*)resource_manager_get(desc.skeleton, RESOURCE_TYPE_SKELETON))->bone_count);
 		if(sg_instance.bone_offset == ~0u)
 		{
 			meta = render_object_meta{};
@@ -566,26 +569,26 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 		meta.sg = sg_instance;
 	}
 
-	obj->sphere = geom_data.sphere;
-	obj->material_offset = resource_get_handle(desc.material);
+	obj->sphere = geom_data->sphere;
+	obj->material_offset = resource_id_handle(desc.material);
 	render_bucket bucket = RENDER_BUCKET_DEFAULT;
 	if(obj->material_offset)
 	{
-		auto& mtl_data = resource_manager_get_material(desc.material);
-		bucket = determine_bucket(mtl_data.flags);
+		auto* mtl_data = (material_resource*)resource_manager_get(desc.material, RESOURCE_TYPE_MATERIAL);
+		bucket = determine_bucket(mtl_data->flags);
 	}
 
-	obj->geom_lod_offset = geom_data.lod_offset; 
-	obj->pack_bucket_lod_count = (bucket << 16) | geom_data.lod_count;
+	obj->geom_lod_offset = geom_data->lod_offset; 
+	obj->pack_bucket_lod_count = (bucket << 16) | geom_data->lod_count;
 	obj->geom_vtx_offset = vtx_offset;
-	obj->geom_idx_offset = geom_data.index_offset;
-	obj->geom_cluster_offset = geom_data.cluster_offset;
+	obj->geom_idx_offset = geom_data->index_offset;
+	obj->geom_cluster_offset = geom_data->cluster_offset;
 	obj->flags = 0;
 
 	meta.bucket = bucket;
-	meta.l0_cluster_count = geom_data.l0_cluster_count;
+	meta.l0_cluster_count = geom_data->l0_cluster_count;
 
-	world->bucket_sizes[bucket] += geom_data.l0_cluster_count;
+	world->bucket_sizes[bucket] += geom_data->l0_cluster_count;
 
 	world->dirty_objects.push_back(slot);
 

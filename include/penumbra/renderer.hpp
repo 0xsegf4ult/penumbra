@@ -3,7 +3,7 @@
 #include <penumbra/array_proxy.hpp>
 #include <penumbra/math/matrix.hpp>
 #include <penumbra/math/vector.hpp>
-#include <penumbra/resource/rid.hpp>
+#include <penumbra/resource_id.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/window.hpp>
 #include <penumbra/types.hpp>
@@ -87,6 +87,7 @@ struct render_camera_data
 
 struct render_environment_map
 {
+	GPUTextureDescriptor sky;
 	GPUTextureDescriptor irradiance;
 	GPUTextureDescriptor prefiltered;
 };
@@ -169,5 +170,7 @@ GPUCommandAllocator renderer_utility_allocator();
 u64 renderer_utility_submit(GPUCommandBuffer cmd);
 
 void renderer_hook_visbuffer(const visbuffer_hook& hook);
+
+u64 renderer_resource_transfer_syncval();
 
 }

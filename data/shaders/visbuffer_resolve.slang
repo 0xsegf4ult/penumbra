@@ -222,7 +222,7 @@ void computeMain(uint groupIndex : SV_GroupIndex, uint2 Gid : SV_GroupID, unifor
 	ResourceHandle<SamplerState> smp = {0u};
 	if(primitiveID == 0)
 	{
-		input.framebuffer.desc[pixel] = consts.prefiltered.desc->SampleLevel(smp.desc, ray_direction, 0) * consts.exposure * consts.ambient_factor;
+		input.framebuffer.desc[pixel] = consts.env.desc->SampleLevel(smp.desc, ray_direction, 0) * consts.exposure * consts.ambient_factor;
 		return;
 	}
 	

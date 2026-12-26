@@ -20,3 +20,6 @@ endif()
 if(PENUMBRA_BUILD_SHADER_COMPILER)
 	add_subdirectory("shader_compiler")
 endif()
+
+add_subdirectory("packer")
+add_subdirectory("ibl_converter")

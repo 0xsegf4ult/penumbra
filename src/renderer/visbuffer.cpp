@@ -22,27 +22,27 @@ static GPUDepthStencilDesc vb_ds_reverse_z;
 
 void renderer_visbuffer_init(visibility_buffer& visbuffer)
 {
-	visbuffer_build_pso = gpu_create_graphics_pipeline(load_shader("shaders/visbuffer_build_opaque"),
+	visbuffer_build_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/visbuffer_build_opaque"),
 	{
 		.color_targets = {GPU_FORMAT_R32_UINT},
 		.depth_format = GPU_FORMAT_D32_SFLOAT
 	});
 	gpu_set_pipeline_debug_name(visbuffer_build_pso, "visbuffer_build_opaque");
 
-	visbuffer_build_alphamask_pso = gpu_create_graphics_pipeline(load_shader("shaders/visbuffer_build_alphamask"),
+	visbuffer_build_alphamask_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/visbuffer_build_alphamask"),
 	{
 		.color_targets = {GPU_FORMAT_R32_UINT},
 		.depth_format = GPU_FORMAT_D32_SFLOAT
 	});
 	gpu_set_pipeline_debug_name(visbuffer_build_alphamask_pso, "visbuffer_build_alphamask");
 
-	visbuffer_visualize_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_visualize"));
+	visbuffer_visualize_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/visbuffer_visualize"));
 	gpu_set_pipeline_debug_name(visbuffer_visualize_cs, "visbuffer_visualize");
-	visbuffer_resolve_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_resolve"));
+	visbuffer_resolve_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/visbuffer_resolve"));
 	gpu_set_pipeline_debug_name(visbuffer_resolve_cs, "visbuffer_resolve");
-	visbuffer_surface_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_surface"));
+	visbuffer_surface_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/visbuffer_surface"));
 	gpu_set_pipeline_debug_name(visbuffer_surface_cs, "visbuffer_surface");
-	lighting_resolve_cs = gpu_create_compute_pipeline(load_shader("shaders/lighting_resolve"));
+	lighting_resolve_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/lighting_resolve"));
 	gpu_set_pipeline_debug_name(lighting_resolve_cs, "lighting_resolve");
 
 	vb_ds_reverse_z = GPUDepthStencilDesc

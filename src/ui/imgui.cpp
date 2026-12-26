@@ -203,7 +203,7 @@ bool imgui_backend_init(window_t window)
 		.dst_alpha_factor = GPU_BLEND_FACTOR_ZERO
 	};
 
-	rd->pso = gpu_create_graphics_pipeline(load_shader("shaders/imgui"),
+	rd->pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/imgui"),
 	{		
 		.color_targets = {GPU_FORMAT_BGRA8_SRGB},
 		.blendstate = &alpha_blend

@@ -28,6 +28,7 @@ struct visbuffer_cbuffer
 	float exposure;
 	float ambient_factor;
 	u32 env_brdf_handle;
+	u32 env_sky_handle;
 	u32 env_irradiance_handle;
 	u32 env_prefiltered_handle;
 

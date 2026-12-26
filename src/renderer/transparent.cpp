@@ -23,7 +23,7 @@ void renderer_transparent_init()
 		.dst_alpha_factor = GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
 	};	
 
-	transparent_pbr_pso = gpu_create_graphics_pipeline(load_shader("shaders/transparent_PBR"),
+	transparent_pbr_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/transparent_PBR"),
 	{
 		.color_targets = {GPU_FORMAT_B10GR11_UFLOAT},
 		.depth_format = GPU_FORMAT_D32_SFLOAT,

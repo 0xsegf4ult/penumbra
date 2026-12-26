@@ -1,7 +1,8 @@
 #include <import/resource.hpp>
 #include <penumbra/math/transform.hpp>
-#include <penumbra/resource.hpp>
+#include <penumbra/resource_id.hpp>
 #include <penumbra/renderer.hpp>
+#include <penumbra/renderer_geometry.hpp>
 #include <penumbra/types.hpp>
 
 #include <meshoptimizer.h>
@@ -254,9 +255,8 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 
 	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_full_vertex), nullptr, 0);
 	vec4 msphere = vec4{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
-	return resource_manager_import_geometry
+	return renderer_create_runtime_geometry
 	({
-		ctx.name,
 	 	ctx.is_skinned ? nullptr : ctx.vertex_pos.data(),
 		ctx.is_skinned ? nullptr : ctx.vertex_uv.data(),
 		ctx.is_skinned ? nullptr : ctx.vertex_nor_tan.data(),
