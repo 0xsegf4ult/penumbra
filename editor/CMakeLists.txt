@@ -1,11 +1,9 @@
 add_executable(editor)
 
-target_include_directories(editor PRIVATE ${CMAKE_SOURCE_DIR}/external ${CMAKE_CURRENT_LIST_DIR})
-target_link_libraries(editor PUBLIC penumbra::engine PRIVATE fastgltf meshoptimizer ispc_texture_compressor)
+target_include_directories(editor PRIVATE ${PROJECT_SOURCE_DIR}/external ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(editor PUBLIC penumbra::engine PRIVATE meshoptimizer)
 target_sources(editor PRIVATE
 	import/geometry.cpp
-	import/texture.cpp
-	import/gltf.cpp
 	import/qmap.cpp
 	world/prefab.cpp
 	world/state.cpp

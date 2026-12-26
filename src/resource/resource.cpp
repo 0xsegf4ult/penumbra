@@ -1,16 +1,17 @@
 #include <penumbra/resource.hpp>
-#include <penumbra/panic.hpp>
 #include <penumbra/hash.hpp>
 #include <penumbra/log.hpp>
 #include <penumbra/types.hpp>
 #include <penumbra/vfs.hpp>
+#include <penumbra/resource_format.hpp>
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 #include <string>
-#include <utility>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 using std::memcpy;
@@ -28,14 +29,15 @@ struct resource_data
 {
 	u32 state;
 	u32 refcount;
-	u32 generation;
+	u16 generation;
+	u16 reserved;
 	u32 next_free;
 };
 
 struct resource_pool
 {
 	resource_data* common;
-	u8* data;	
+	u8* data;
 
 	u32 stride;
 	u32 capacity;
@@ -47,13 +49,37 @@ struct resource_pool
 
 struct resource_context
 {
-	std::vector<resource_data> resources;
 	std::unordered_map<u64, ResourceID> pathid_cache;
-	
+	std::unordered_set<std::string_view> loading_paths;
+
 	resource_pool pools[RESOURCE_TYPE_COUNT];
 };
 
 static resource_context* context = nullptr;
+
+static std::string_view path_generic_view(const vfs_path& path, std::string& storage)
+{
+#if defined(_WIN32)
+	storage = path.generic_string();
+	return storage;
+#else
+	return std::string_view{path.native()};
+#endif
+}
+
+static bool pool_slot_valid(resource_type type, ResourceID rid)
+{
+	if(rid == 0 || type >= RESOURCE_TYPE_COUNT || resource_id_type(rid) != type)
+		return false;
+
+	const auto& pool = context->pools[type];
+	const u32 handle = resource_id_handle(rid);
+	if(handle == 0 || handle >= pool.capacity || !pool.common)
+		return false;
+
+	const auto& slot = pool.common[handle];
+	return slot.generation == resource_id_generation(rid) && slot.state == RESOURCE_STATE_READY;
+}
 
 void resource_manager_init()
 {
@@ -64,289 +90,331 @@ void resource_manager_shutdown()
 {
 	for(u32 i = 0; i < RESOURCE_TYPE_COUNT; i++)
 	{
-		if(context->pools[i].on_unload)
+		auto& pool = context->pools[i];
+		if(!pool.common || !pool.data)
+			continue;
+
+		if(pool.on_unload)
 		{
-			for(u32 res = 1; res < context->pools[i].capacity; i++)
+			for(u32 res = 1; res < pool.capacity; res++)
 			{
-				if(context->pools[i].common[res].state == RESOURCE_STATE_READY)
-				{
-					context->pools[i].on_unload(res, context->pools[i].data + ((size_t)res * context->pools[i].stride));
-				}
+				auto& slot = pool.common[res];
+				if(slot.state != RESOURCE_STATE_READY)
+					continue;
+
+				slot.state = RESOURCE_STATE_INVALID;
+				slot.refcount = 0;
+				slot.generation++;
+				if(slot.generation == 0)
+					slot.generation = 1;
+
+				pool.on_unload(res, pool.data + static_cast<size_t>(res) * pool.stride);
 			}
 		}
+
+		delete[] pool.common;
+		delete[] pool.data;
 	}
 
 	delete context;
+	context = nullptr;
 }
 
 ResourceID resource_manager_create(resource_type type, const u8* data)
 {
-	u32 idx = context->pools[type].free_head;
+	if(!context || type >= RESOURCE_TYPE_COUNT)
+		return 0;
+
+	auto& pool = context->pools[type];
+	u32 idx = pool.free_head;
 	if(idx == 0)
 		return 0;
 
-	resource_data& slot = context->pools[type].common[idx];
-	context->pools[type].free_head = slot.next_free;
+	resource_data& slot = pool.common[idx];
+	pool.free_head = slot.next_free;
 	slot.refcount = 1;
 	slot.state = RESOURCE_STATE_READY;
 
-	memcpy(context->pools[type].data + ((size_t)idx * context->pools[type].stride), data, context->pools[type].stride);
+	if(pool.stride)
+		memcpy(pool.data + static_cast<size_t>(idx) * pool.stride, data, pool.stride);
 	return resource_id_new(type, slot.generation, idx);
 }
 
-static ResourceID rm_load_internal(u64 id, vfs_slice file)
+namespace
 {
-	if(context->pathid_cache.contains(id))
+
+ResourceID rm_load_resource(
+	std::string_view loading_key,
+	u64 cache_key,
+	bool store_cache,
+	const vfs_path& source_path,
+	vfs_slice file)
+{
+	if(context->loading_paths.contains(loading_key))
 	{
-		auto cached = context->pathid_cache[id];
-		auto handle = resource_id_handle(cached);
-		if(context->pools[resource_id_type(cached)].common[handle].generation == resource_id_generation(cached))
+		log::error("resource: cyclic dependency while loading [{}]", source_path.string());
+		return 0;
+	}
+
+	context->loading_paths.insert(loading_key);
+
+	auto fail = [&]() -> ResourceID
+	{
+		context->loading_paths.erase(loading_key);
+		return 0;
+	};
+
+	format::resource_view view{};
+	const char* error = nullptr;
+	if(!format::validate_resource({file.data, static_cast<size_t>(file.size)}, view, &error))
+	{
+		log::error("resource: invalid resource [{}]: {}", source_path.string(), error ? error : "unknown error");
+		return fail();
+	}
+
+	std::vector<ResourceID> dependency_ids;
+	auto release_dependencies = [&]()
+	{
+		for(ResourceID rid : dependency_ids)
+			resource_manager_unload(rid);
+		dependency_ids.clear();
+	};
+
+	const auto dependency_section = view.section(format::RESOURCE_SECTION_DEPENDENCIES);
+	if(!dependency_section.empty())
+	{
+		if(dependency_section.size() % sizeof(format::dependency_entry) != 0)
 		{
-			context->pools[resource_id_type(cached)].common[handle].refcount++;
-			return cached;
+			log::error("resource: malformed dependency table");
+			return fail();
+		}
+
+		const auto strings = view.section(format::RESOURCE_SECTION_STRINGS);
+		const size_t count = dependency_section.size() / sizeof(format::dependency_entry);
+		dependency_ids.reserve(count);
+
+		for(size_t i = 0; i < count; i++)
+		{
+			format::dependency_entry entry{};
+			memcpy(&entry, dependency_section.data() + i * sizeof(entry), sizeof(entry));
+
+			if(entry.kind != format::ref_kind::path)
+			{
+				log::error("resource: unsupported dependency reference kind {}", static_cast<u32>(entry.kind));
+				release_dependencies();
+				return fail();
+			}
+
+			if(entry.expected_type >= RESOURCE_TYPE_COUNT)
+			{
+				log::error("resource: invalid dependency type {}", entry.expected_type);
+				release_dependencies();
+				return fail();
+			}
+
+			if(entry.path_length == 0 || entry.path_offset > strings.size() || entry.path_length > strings.size() - entry.path_offset)
+			{
+				log::error("resource: dependency path is out of range");
+				release_dependencies();
+				return fail();
+			}
+
+			const std::string_view relative{reinterpret_cast<const char*>(strings.data() + entry.path_offset), entry.path_length};
+			const vfs_path resolved = vfs_resolve_relative(source_path, relative);
+			if(resolved.empty())
+			{
+				log::error("resource: failed to resolve dependency path [{}]", relative);
+				release_dependencies();
+				return fail();
+			}
+
+			ResourceID rid = resource_manager_load(resolved);
+			if(!rid || !pool_slot_valid(static_cast<resource_type>(entry.expected_type), rid))
+			{
+				log::error("resource: failed to load dependency [{}] for [{}]", relative, source_path.string());
+				if(rid)
+					resource_manager_unload(rid);
+				release_dependencies();
+				return fail();
+			}
+			dependency_ids.push_back(rid);
 		}
 	}
-	
-	if(file.size < sizeof(resource_header))
+
+	auto& pool = context->pools[view.header.type];
+	u32 idx = pool.free_head;
+	if(idx == 0 || !pool.on_load)
 	{
-		log::error("resource: assetID[{}] malformed header", id);
-		return 0;
-	}
-	
-	const auto* header = reinterpret_cast<const resource_header*>(file.data);
-	if(header->magic != RESOURCE_MAGIC || header->version != RESOURCE_VERSION || header->type >= RESOURCE_TYPE_COUNT || header->header_size < sizeof(resource_header) || file.size < header->header_size + header->raw_size)
-	{
-		log::error("resource: assetID[{}] invalid resource", id);
-		return 0;
+		log::error("resource: out of pool memory for resource type {}", static_cast<u32>(view.header.type));
+		release_dependencies();
+		return fail();
 	}
 
-	const u8* sub_hdr = file.data + sizeof(resource_header);
-	size_t sub_hdr_size = header->header_size - sizeof(resource_header);
-	const u8* blob = file.data + header->header_size;
-	size_t blob_size = header->payload_size;
+	resource_data& slot = pool.common[idx];
+	pool.free_head = slot.next_free;
+	slot.next_free = 0;
+	slot.refcount = 0;
+	slot.state = RESOURCE_STATE_INVALID;
 
-	u32 idx = context->pools[header->type].free_head;
-	if(idx == 0)
+	u8* out_buffer = pool.data + static_cast<size_t>(idx) * pool.stride;
+	bool loaded = pool.on_load(idx, view, dependency_ids, out_buffer);
+	if(!loaded)
 	{
-		log::error("resource: out of pool memory");
-		return 0;
+		log::error("resource: loader rejected [{}]", source_path.string());
+		slot.next_free = pool.free_head;
+		pool.free_head = idx;
+		release_dependencies();
+		return fail();
 	}
 
-	resource_data& slot = context->pools[header->type].common[idx];
-	context->pools[header->type].free_head = slot.next_free;
 	slot.refcount = 1;
-       	slot.state = RESOURCE_STATE_READY;	
+	slot.state = RESOURCE_STATE_READY;
 
-	context->pools[header->type].on_load(idx, sub_hdr, sub_hdr_size, blob, blob_size, context->pools[header->type].data + ((size_t)idx * context->pools[header->type].stride));
+	const ResourceID rid = resource_id_new(view.header.type, slot.generation, idx);
+	if(store_cache)
+		context->pathid_cache[cache_key] = rid;
 
-	return resource_id_new(header->type, slot.generation, idx);
+	context->loading_paths.erase(loading_key);
+	return rid;
+}
+
 }
 
 ResourceID resource_manager_load(const vfs_path& path)
 {
-	vfs_slice data = vfs_open(path);
-	if(!data.data)
+	if(!context)
+		return 0;
+
+	std::string path_storage;
+	const std::string_view path_view = path_generic_view(path, path_storage);
+	const u64 key = fnv1a_hash(path_view);
+
+	if(auto it = context->pathid_cache.find(key); it != context->pathid_cache.end())
 	{
-		log::error("resource: failed to open {}", path.string());
-		return {};
+		const ResourceID cached = it->second;
+		const resource_type type = resource_id_type(cached);
+		if(pool_slot_valid(type, cached))
+		{
+			context->pools[type].common[resource_id_handle(cached)].refcount++;
+			return cached;
+		}
+
+		context->pathid_cache.erase(it);
 	}
 
-	auto rid = rm_load_internal(fnv1a_hash(path.string()), data);
+	vfs_slice file = vfs_open(path);
+	if(!file.data)
+	{
+		log::error("resource: failed to open {}", path_view);
+		return 0;
+	}
 
-	vfs_close(data);
+	const std::string loading_key(path_view);
+	const ResourceID rid = rm_load_resource(loading_key, key, true, path, file);
+	vfs_close(file);
 	return rid;
 }
 
 ResourceID resource_manager_load_by_id(u64 id)
 {
-	vfs_slice data = vfs_open_by_id(id);
-	if(!data.data)
-		return {};
+	if(!context)
+		return 0;
 
-	return rm_load_internal(id, data);
+	vfs_slice file = vfs_open_by_id(id);
+	if(!file.data)
+		return 0;
+
+	std::string loading_key = std::to_string(id);
+	const ResourceID rid = rm_load_resource(loading_key, 0, false, vfs_path{}, file);
+	vfs_close(file);
+	return rid;
 }
 
 void resource_manager_unload(ResourceID rid)
 {
-	auto type = resource_id_type(rid);
-	u32 handle = resource_id_handle(rid);
-	if(!handle || type >= RESOURCE_TYPE_COUNT || context->pools[type].capacity <= handle)
+	if(!context)
 		return;
 
-	auto& slot = context->pools[type].common[handle];
-	if(slot.generation == resource_id_generation(rid))
-	{
-		if(slot.refcount > 1)
-			slot.refcount--;
-		else if(slot.refcount == 1 && slot.state != RESOURCE_STATE_INVALID)
-		{
-			if(context->pools[type].on_unload)
-				context->pools[type].on_unload(handle, context->pools[type].data + ((size_t)handle * context->pools[type].stride));
+	const auto type = resource_id_type(rid);
+	u32 handle = resource_id_handle(rid);
+	if(type >= RESOURCE_TYPE_COUNT)
+		return;
 
-			slot.state = RESOURCE_STATE_INVALID;
-			slot.refcount = 0;
-			slot.generation++;
-			slot.next_free = context->pools[type].free_head;
-			context->pools[type].free_head = handle;
-		}
+	auto& pool = context->pools[type];
+	if(!pool.common || !handle || handle >= pool.capacity)
+		return;
+
+	auto& slot = pool.common[handle];
+	if(slot.generation != resource_id_generation(rid) || slot.state != RESOURCE_STATE_READY)
+		return;
+
+	if(slot.refcount > 1)
+	{
+		slot.refcount--;
+		return;
 	}
+
+	slot.state = RESOURCE_STATE_INVALID;
+	slot.refcount = 0;
+	slot.generation++;
+	if(slot.generation == 0)
+		slot.generation = 1;
+
+	if(pool.on_unload)
+		pool.on_unload(handle, pool.data + static_cast<size_t>(handle) * pool.stride);
+
+	slot.next_free = pool.free_head;
+	pool.free_head = handle;
 }
 
 u8* resource_manager_get(ResourceID rid, resource_type type)
 {
-	auto r_type = resource_id_type(rid);
-	PENUMBRA_ASSERT(r_type == type);
-	u32 handle = resource_id_handle(rid);
-	if(!handle || type >= RESOURCE_TYPE_COUNT || context->pools[type].capacity <= handle)
+	if(!context || type >= RESOURCE_TYPE_COUNT)
 		return nullptr;
 
-	auto& slot = context->pools[type].common[handle];
+	const auto r_type = resource_id_type(rid);
+	if(!rid || r_type != type)
+		return nullptr;
+
+	const u32 handle = resource_id_handle(rid);
+	auto& pool = context->pools[type];
+	if(!pool.common || !handle || handle >= pool.capacity)
+		return nullptr;
+
+	auto& slot = pool.common[handle];
 	if(slot.generation != resource_id_generation(rid) || slot.state != RESOURCE_STATE_READY)
 		return nullptr;
 
-	return context->pools[type].data + ((size_t)handle * context->pools[type].stride);
+	return pool.data + static_cast<size_t>(handle) * pool.stride;
 }
 
 void resource_manager_register_pool(resource_type type, u32 stride, u32 capacity, resource_load_fn load_fn, resource_unload_fn unload_fn)
 {
-	context->pools[type].stride = stride;
-	context->pools[type].capacity = capacity;
-	context->pools[type].on_load = load_fn;
-	context->pools[type].on_unload = unload_fn;
+	if(!context || type >= RESOURCE_TYPE_COUNT || capacity == 0 || stride == 0)
+		return;
 
-	context->pools[type].free_head = (capacity > 1) ? 1 : 0;
-
-	context->pools[type].common = new resource_data[capacity];
-	context->pools[type].data = new u8[capacity * stride];
-
-	for(u32 i = 1; i < capacity; i++)
+	auto& pool = context->pools[type];
+	if(pool.common)
 	{
-		context->pools[type].common[i].generation = 1;
-		context->pools[type].common[i].state = RESOURCE_STATE_INVALID;
-		context->pools[type].common[i].next_free = (i + 1 < capacity) ? (i + 1) : 0;
+		delete[] pool.common;
+		delete[] pool.data;
+	}
+
+	pool.stride = stride;
+	pool.capacity = capacity;
+	pool.on_load = load_fn;
+	pool.on_unload = unload_fn;
+	pool.free_head = (capacity > 1) ? 1 : 0;
+
+	pool.common = new resource_data[capacity]();
+	pool.data = new u8[static_cast<size_t>(capacity) * stride]();
+
+	for(u32 i = 0; i < capacity; i++)
+	{
+		pool.common[i].generation = 1;
+		pool.common[i].state = RESOURCE_STATE_INVALID;
+		pool.common[i].next_free = (i > 0 && i + 1 < capacity) ? (i + 1) : 0;
 	}
 }
 
-/*
-ResourceID resource_manager_load_animation(const vfs_path& path)
-{
-	auto phash = fnv::hash(path.c_str());
-	if(context->animation_cache.contains(phash))
-		return context->animation_cache[phash];
-
-	auto file = vfs_open(path, VFS_ACCESS_READ);
-	if(file < 0)
-	{
-		log::error("resource_manager: loading animation [{}] failed: could not open file", path.string());
-		return ResourceID{};
-	}
-
-	const auto* pdata = vfs_map(file);
-	const auto* header = reinterpret_cast<const AnimationFileFormat::Header*>(pdata);
-
-	if(header->magic != AnimationFileFormat::fmt_magic || header->vmajor != AnimationFileFormat::fmt_major)
-	{
-		log::error("resource_manager: loading animation [{}] failed: invalid file", path.string());
-		vfs_close(file);
-		return ResourceID{};
-	}
-
-	animation_resource anim;
-	anim.name = path.filename().string();
-	anim.channels.resize(header->channel_count);
-	anim.start_time = std::numeric_limits<float>::max();
-	anim.end_time = 0.0f;
-		
-
-	const auto* chan_table = reinterpret_cast<const AnimationFileFormat::Channel*>(pdata + header->channel_table_offset);
-	for(u32 i = 0; i < header->channel_count; i++)
-	{
-		anim_channel& chn = anim.channels[i];
-		chn.timestamps.resize(chan_table[i].keyframe_count);
-		chn.bone = chan_table[i].bone - 1u;
-		chn.path = static_cast<animation_path_t>(chan_table[i].path);
-		chn.interp = static_cast<animation_interp_t>(chan_table[i].interp);
-
-		memcpy(chn.timestamps.data(), pdata + chan_table[i].timestamp_offset, sizeof(float) * chan_table[i].keyframe_count);
-
-		anim.start_time = std::min(anim.start_time, chn.timestamps[0]);
-		anim.end_time = std::max(anim.end_time, chn.timestamps.back());
-
-		auto esize_for_path = [](animation_path_t ap) -> size_t
-		{
-			switch(ap)
-			{
-			case ANIM_PATH_TRANSLATION:
-			case ANIM_PATH_SCALE:
-				return 3zu;
-			case ANIM_PATH_ROTATION:
-				return 4zu;
-			default:
-				std::unreachable();
-			}
-		};
-
-		chn.values.resize(chan_table[i].keyframe_count * esize_for_path(chn.path));
-		memcpy(chn.values.data(), pdata + chan_table[i].value_offset, esize_for_path(chn.path) * chan_table[i].keyframe_count * sizeof(float));
-	}
-
-	auto rid = resource_manager_import_animation(anim);
-	context->animation_cache[phash] = rid;
-	vfs_close(file);
-	return rid;
 }
-
-ResourceID resource_manager_load_skeleton(const vfs_path& path)
-{
-	auto phash = fnv::hash(path.c_str());
-	if(context->skeleton_cache.contains(phash))
-		return context->skeleton_cache[phash];
-
-	auto file = vfs_open(path, VFS_ACCESS_READ);
-	if(file < 0)
-	{
-		log::error("resource_manager: loading skeleton [{}] failed: could not open file", path.string());
-		return ResourceID{};
-	}
-
-	const auto* pdata = vfs_map(file);
-	const auto* header = reinterpret_cast<const SkeletonFileFormat::Header*>(pdata);
-
-	if(header->magic != SkeletonFileFormat::fmt_magic || header->vmajor != SkeletonFileFormat::fmt_major)
-	{
-		log::error("resource_manager: loading skeleton [{}] failed: invalid file", path.string());
-		vfs_close(file);
-		return ResourceID{};
-	}
-
-	skeleton_resource skel;
-	skel.name = path.filename().string();
-	skel.bone_count = static_cast<u16>(header->bone_count);
-	skel.bone_names.resize(header->bone_count);
-	skel.bone_transforms.resize(header->bone_count);
-	skel.bone_parents.resize(header->bone_count);
-	skel.bone_inv_bind_matrices.resize(header->bone_count);
-
-	const auto* string_table = reinterpret_cast<const char*>(pdata + header->name_table_offset);
-	const auto* transform_table = reinterpret_cast<const Transform*>(pdata + header->transform_table_offset);
-	const auto* parent_table = reinterpret_cast<const u32*>(pdata + header->parent_table_offset);
-	const auto* matrix_table = reinterpret_cast<const mat4*>(pdata + header->matrix_table_offset);
-
-	for(u32 i = 0; i < header->bone_count; i++)
-	{
-		skel.bone_names[i] = std::string(string_table);
-		string_table += skel.bone_names[i].length() + 1;
-
-		skel.bone_transforms[i] = transform_table[i];
-		skel.bone_parents[i] = static_cast<u16>(parent_table[i]);
-		skel.bone_inv_bind_matrices[i] = matrix_table[i];
-	}
-
-	auto rid = resource_manager_import_skeleton(skel);
-	context->skeleton_cache[phash] = rid;
-	vfs_close(file);
-	return rid;
-}
-*/
-}
-

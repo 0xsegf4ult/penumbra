@@ -101,55 +101,6 @@ std::vector<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx)
 	return remap_vertices;
 }
 
-ResourceID import_geometry(geometry_import_context& ctx)
-{
-	auto remap_vertices = geometry_prepare(ctx);
-
-	std::array<geometry_full_lod, geometry_max_lod_count> lods;
-       	lods[0] = {0, static_cast<u32>(remap_vertices.size()), 0u, static_cast<u32>(ctx.indices.size())};
-	u32 num_lods = 1;
-
-	std::vector<geometry_full_vertex> tmplod_vtx(lods[0].vertex_count);
-	std::vector<u32> tmplod(lods[0].index_count);
-
-	s32 voffset = lods[0].vertex_count;
-	u32 offset = lods[0].index_count;
-
-	float vweights[3] = {0.5f, 0.5f, 0.5f};
-
-	for(u32 l = 1; l < geometry_max_lod_count; l++)
-	{
-		if(ctx.is_skinned)
-			break;
-
-		tmplod_vtx.clear();
-		tmplod.clear();
-		u32 options = 0;
-		const float target_error = 1e-2f;
-		size_t target_index_count = (size_t(double(lods[l - 1].index_count) * 0.65) / 3) * 3;
-		if(target_index_count < 128)
-			options = meshopt_SimplifyLockBorder;
-
-		float lod_error = 0.0f;
-		u32 lod_size = meshopt_simplifyWithAttributes(tmplod.data(), ctx.indices.data() + lods[l - 1].index_offset, lods[l - 1].index_count, &remap_vertices[lods[l - 1].vertex_offset].pos.x, lods[l - 1].vertex_count, sizeof(geometry_full_vertex), &remap_vertices[lods[l - 1].vertex_offset].nrm.x, sizeof(geometry_full_vertex), vweights, 3, nullptr, target_index_count, target_error, options, &lod_error);	
-		if(lods[l - 1].index_count == lod_size || lod_size == 0)
-			break;
-
-		if(lod_size >= size_t(double(lods[l - 1].index_count) * 0.95))
-			break;
-
-		u32 vtx_size = meshopt_optimizeVertexFetch(tmplod_vtx.data(), tmplod.data(), lod_size, &remap_vertices[lods[l - 1].vertex_offset].pos.x, lods[l - 1].vertex_count, sizeof(geometry_full_vertex));
-		lods[l] = {voffset, vtx_size, offset, lod_size};
-		voffset += vtx_size;
-		offset += lod_size;
-		remap_vertices.insert(remap_vertices.end(), tmplod_vtx.begin(), tmplod_vtx.begin() + vtx_size);
-		ctx.indices.insert(ctx.indices.end(), tmplod.begin(), tmplod.begin() + lod_size);
-		num_lods++;
-	}
-
-	return geometry_meshletize_import(ctx, std::span{lods}.first(num_lods), remap_vertices);
-}
-
 ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<const geometry_full_lod> lods,
                                       std::vector<geometry_full_vertex>& remap_vertices)
 {
@@ -268,6 +219,7 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 		static_cast<u32>(ctx.index.size()),
 		static_cast<u32>(ctx.cluster.size()),
 		static_cast<u32>(ctx.lod.size()),
+		ctx.lod.empty() ? 0u : static_cast<u32>(ctx.lod[0].cluster_count),
 		msphere,
 	});
 }

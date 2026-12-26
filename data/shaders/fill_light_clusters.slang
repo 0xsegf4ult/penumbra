@@ -39,7 +39,7 @@ void computeMain(uint groupIndex : SV_GroupIndex, uint3 Gid : SV_GroupID)
 	GroupMemoryBarrierWithGroupSync();
 
 	const uint threadCount = LIGHT_CLUSTERS_X * LIGHT_CLUSTERS_Y * LIGHT_CLUSTERS_Z;
-	const uint numPLBatches = (consts.point_light_count + threadCount - 1) / threadCount;
+	const uint numPLBatches = (consts.light_count + threadCount - 1) / threadCount;
 	const uint numSLBatches = (consts.spot_light_count + threadCount - 1) / threadCount;
 
 	const uint clusterIndex = groupIndex + threadCount * Gid.z;
@@ -52,7 +52,7 @@ void computeMain(uint groupIndex : SV_GroupIndex, uint3 Gid : SV_GroupID)
 		uint lightIndex = batch * threadCount + groupIndex;
 		lightIndex = min(lightIndex, 1023);
 		
-		smem_lights[groupIndex] = consts.point_lights[lightIndex];
+		smem_lights[groupIndex] = consts.lights[lightIndex];
 		smem_lights[groupIndex].pos_ic = mul(float4(smem_lights[groupIndex].pos_ic.xyz, 1.0), consts.view);
 		GroupMemoryBarrierWithGroupSync();
 

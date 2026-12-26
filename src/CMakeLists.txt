@@ -51,5 +51,7 @@ target_sources(penumbra PRIVATE
 	renderer/visbuffer.cpp
 	renderer/world.cpp
 	resource/resource.cpp
+	resource/format.cpp
 	ui/device_overlay.cpp
-	ui/imgui.cpp)
+	ui/imgui.cpp
+	world/manifest.cpp)

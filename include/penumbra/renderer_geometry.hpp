@@ -13,19 +13,6 @@ enum geometry_vertex_format : u32
         VERTEX_FORMAT_SKINNED
 };
 
-struct geometry_resource_header
-{
-        geometry_vertex_format format;
-        u32 vpos_offset;
-        u32 vuv_offset;
-        u32 vnorms_offset;
-        u32 index_offset;
-        u32 lod_offset;
-        u32 num_lods;
-        u32 cluster_offset;
-        vec4 sphere;
-};
-
 using geom_position_format = vec3;
 using geom_uv_format = vec2;
 using geom_nor_tan_format = uvec2;
@@ -58,6 +45,14 @@ struct geom_skinned_format
         vec4 weights;
 };
 
+static_assert(sizeof(geom_position_format) == 12, "geom_position_format layout changed");
+static_assert(sizeof(geom_uv_format) == 8, "geom_uv_format layout changed");
+static_assert(sizeof(geom_nor_tan_format) == 8, "geom_nor_tan_format layout changed");
+static_assert(sizeof(geom_index_format) == 1, "geom_index_format layout changed");
+static_assert(sizeof(geom_lod_format) == 8, "geom_lod_format layout changed");
+static_assert(sizeof(geom_cluster_format) == 48, "geom_cluster_format layout changed");
+static_assert(sizeof(geom_skinned_format) == 48, "geom_skinned_format layout changed");
+
 struct geometry_resource
 {
         u32 vertex_offset;
@@ -88,6 +83,7 @@ struct geometry_import_desc
 	u32 index_count;
 	u32 cluster_count;
        	u32 lod_count;
+	u32 l0_cluster_count;
 
 	vec4 sphere;
 };

@@ -381,12 +381,13 @@ constexpr u32 gpu_format_blocksize(GPUFormat fmt)
 
 constexpr u32 gpu_format_size(GPUFormat fmt, u32 w, u32 h, u32 d)
 {
+	// Block-compressed formats use 4x4x1 blocks; dimensions are rounded up to whole blocks.
 	u32 bdim = gpu_format_blockdim(fmt);
-	w = std::max(w / bdim, 1u);
-	h = std::max(h / bdim, 1u);
-	d = std::max(d / bdim, 1u);
+	w = std::max((w + bdim - 1u) / bdim, 1u);
+	h = std::max((h + bdim - 1u) / bdim, 1u);
+	d = std::max(d, 1u);
 	
 	return w * h * d * gpu_format_blocksize(fmt);
-}	
+}
 
 }

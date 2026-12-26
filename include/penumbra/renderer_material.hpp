@@ -1,6 +1,7 @@
 #pragma once
 
 #include <penumbra/resource_id.hpp>
+#include <penumbra/format/texture.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/types.hpp>
 #include <span>
@@ -8,23 +9,8 @@
 namespace penumbra
 {
 
-struct texture_resource_header
-{
-        GPUFormat format;
-        u32 num_subres;
-        u32 subres_desc_offset;
-        u32 padding;
-};
-
-struct texture_subresource
-{
-        u32 width;
-        u32 height;
-        u32 level;
-        u32 layer;
-        u32 data_offset;
-        u32 data_size_bytes;
-};
+format::texture_format texture_format_from_gpu(GPUFormat format);
+GPUFormat gpu_format_from_texture_format(format::texture_format format);
 
 struct texture_resource
 {
@@ -57,19 +43,6 @@ struct clearcoat_info
 {
         float factor{1.0f};
         float roughness_factor{1.0f};
-};
-
-struct material_file_format
-{
-	material_factors factors;
-	u32 flags;
-
-	u64 albedo;
-	u64 mro;
-	u64 normalmap;
-	u64 emissive;
-
-	clearcoat_info clearcoat;
 };
 
 struct material_resource

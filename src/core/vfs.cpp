@@ -11,6 +11,8 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
+#include <string>
+#include <string_view>
 
 #if defined __linux__
 #include <fcntl.h>
@@ -61,6 +63,8 @@ struct mount_t
 	vfs_slice backing;
 	const package_entry* index;
 	u64 entry_count;
+	u32 version;
+	std::unordered_map<u64, const package_entry*> lookup;
 };
 
 struct vfs_context_t
@@ -73,6 +77,16 @@ struct vfs_context_t
 
 static vfs_context_t* context = nullptr;
 
+static std::string_view path_generic_view(const vfs_path& path, std::string& storage)
+{
+#if defined(_WIN32)
+	storage = path.generic_string();
+	return storage;
+#else
+	return std::string_view{path.native()};
+#endif
+}
+
 void vfs_mount(const vfs_path& physical_path)
 {
 	vfs_slice pkg = vfs_open(physical_path);
@@ -83,18 +97,33 @@ void vfs_mount(const vfs_path& physical_path)
 	}
 
 	const auto* header = reinterpret_cast<const package_header*>(pkg.data);
-	if(header->magic != 0x50474B50)
+	if(header->magic != 0x50474B50 || (header->version != 1 && header->version != 2))
 	{
-		log::error("vfs: invalid magic in [{}]", physical_path.string());
+		log::error("vfs: invalid header in package [{}]", physical_path.string());
 		vfs_close(pkg);
 		return;
 	}
 
-	context->mounts[physical_path.stem().string()] = {
+	if(header->index_offset > pkg.size || header->entry_count > (pkg.size - header->index_offset) / sizeof(package_entry))
+	{
+		log::error("vfs: invalid package index in [{}]", physical_path.string());
+		vfs_close(pkg);
+		return;
+	}
+
+	mount_t mount
+	{
 		.backing = pkg,
 		.index = reinterpret_cast<const package_entry*>(pkg.data + header->index_offset),
-		.entry_count = header->entry_count
+		.entry_count = header->entry_count,
+		.version = header->version
 	};
+
+	mount.lookup.reserve(static_cast<size_t>(header->entry_count));
+	for(u64 i = 0; i < header->entry_count; i++)
+		mount.lookup.emplace(mount.index[i].id, &mount.index[i]);
+
+	context->mounts.insert_or_assign(physical_path.stem().string(), std::move(mount));
 
 	log::info("vfs: mounted {}", physical_path.string());
 }
@@ -147,19 +176,36 @@ static void release_fd(s32 fd)
 }
 
 vfs_slice vfs_open(const vfs_path& p)
-{		
-	u64 id = fnv1a_hash(p.string());
-	for(auto& [prefix, mount] : context->mounts) 
-    	{
-        	if(p.string().starts_with(prefix)) 
+{
+	std::string path_storage;
+	const std::string_view path_string = path_generic_view(p, path_storage);
+	const size_t scheme_end = path_string.find("://");
+	if(scheme_end != std::string_view::npos)
+	{
+		const std::string_view mount_name = path_string.substr(0, scheme_end);
+		for(auto& [name, mount] : context->mounts)
 		{
-			for(u64 i = 0; i < mount.entry_count; ++i) 
-			{
-			    if(mount.index[i].id == id) 
-            			return {mount.backing.data + mount.index[i].offset, mount.index[i].size, 0};
-			}
-       		}
-    	}
+			if(std::string_view{name} != mount_name)
+				continue;
+
+			const std::string_view relative = path_string.substr(scheme_end + 3);
+			const u64 id = (mount.version >= 2) ? fnv1a_hash(relative) : fnv1a_hash(path_string);
+			if(auto it = mount.lookup.find(id); it != mount.lookup.end())
+				return {mount.backing.data + it->second->offset, it->second->size, 0};
+			return {};
+		}
+	}
+
+	const u64 id = fnv1a_hash(path_string);
+	for(auto& [prefix, mount] : context->mounts)
+	{
+		// Legacy path-prefix matching (without an explicit scheme separator).
+		if(!path_string.starts_with(prefix))
+			continue;
+
+		if(auto it = mount.lookup.find(id); it != mount.lookup.end())
+			return {mount.backing.data + it->second->offset, it->second->size, 0};
+	}
 
 	s32 handle = get_free_fd();
 	if(handle < 0)
@@ -308,18 +354,104 @@ void vfs_close(vfs_slice file)
 
 vfs_slice vfs_open_by_id(u64 id)
 {
-    for(auto& [prefix, mount] : context->mounts) 
-    {
-        for(u64 i = 0; i < mount.entry_count; ++i) 
+	for(auto& [prefix, mount] : context->mounts)
 	{
-            if(mount.index[i].id == id) 
-	    {
-                return {mount.backing.data + mount.index[i].offset, mount.index[i].size, 0};
-            }
-        }
-    }
+		if(auto it = mount.lookup.find(id); it != mount.lookup.end())
+			return {mount.backing.data + it->second->offset, it->second->size, 0};
+	}
 
-    return {};
+	return {};
+}
+
+vfs_path vfs_resolve_relative(const vfs_path& source, std::string_view reference)
+{
+	if(reference.empty())
+		return {};
+
+	if(reference.find("://") != std::string_view::npos)
+		return vfs_path{std::string(reference)};
+
+	std::string source_storage;
+	const std::string_view source_string = path_generic_view(source, source_storage);
+	std::string_view prefix;
+	std::string_view relative_source = source_string;
+
+	if(const size_t scheme = relative_source.find("://"); scheme != std::string_view::npos)
+	{
+		prefix = relative_source.substr(0, scheme + 3);
+		relative_source = relative_source.substr(scheme + 3);
+	}
+	else if(!relative_source.empty() && relative_source.front() == '/')
+	{
+		prefix = "/";
+	}
+
+	std::string_view base;
+	if(const size_t slash = relative_source.rfind('/'); slash != std::string_view::npos)
+		base = relative_source.substr(0, slash + 1);
+
+	const size_t prefix_len = prefix.size();
+	size_t component_count = 0;
+	std::string normalized;
+	normalized.reserve(prefix_len + base.size() + reference.size() + 1u);
+	normalized.append(prefix);
+
+	auto append_part = [&](std::string_view part) -> bool
+	{
+		if(part.empty() || part == ".")
+			return true;
+
+		if(part == "..")
+		{
+			if(component_count == 0)
+				return false;
+
+			if(component_count == 1)
+			{
+				normalized.resize(prefix_len);
+			}
+			else
+			{
+				const size_t slash = normalized.rfind('/');
+				if(slash == std::string::npos || slash < prefix_len)
+					return false;
+				normalized.resize(slash);
+			}
+
+			component_count--;
+			return true;
+		}
+
+		if(component_count > 0)
+			normalized.push_back('/');
+		normalized.append(part.data(), part.size());
+		component_count++;
+		return true;
+	};
+
+	auto process_parts = [&](std::string_view text) -> bool
+	{
+		size_t cursor = 0;
+		while(cursor <= text.size())
+		{
+			const size_t slash = text.find('/', cursor);
+			const size_t end = (slash == std::string_view::npos) ? text.size() : slash;
+			if(!append_part(text.substr(cursor, end - cursor)))
+				return false;
+			if(slash == std::string_view::npos)
+				break;
+			cursor = slash + 1;
+		}
+		return true;
+	};
+
+	if(!process_parts(base) || !process_parts(reference))
+		return {};
+
+	if(component_count == 0)
+		return {};
+
+	return vfs_path{std::move(normalized)};
 }
 
 }

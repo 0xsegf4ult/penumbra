@@ -41,8 +41,6 @@ private:
 	uvec2 last_vp_size{800u, 600u};
 	GPUTexture framebuffer_tex;
 	GPUTextureDescriptor framebuffer;
-
-	ImGuiID import_popup_id;
 };
 
 }

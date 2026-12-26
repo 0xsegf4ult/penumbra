@@ -52,26 +52,6 @@ struct geometry_full_lod
 	u32 index_count;
 };
 
-enum import_texture_type
-{
-	IMPORT_TEXTURE_ALBEDO,
-	IMPORT_TEXTURE_MRO,
-	IMPORT_TEXTURE_NORMALMAP,
-	IMPORT_TEXTURE_EMISSIVE,
-	IMPORT_TEXTURE_CUBEMAP
-};
-
-constexpr const char* texture_type_names[] =
-{
-	"COLOR",
-	"METALROUGHNESS",
-	"NORMAL",
-	"EMISSIVE",
-	"CUBE"
-};
-
-ResourceID import_geometry(geometry_import_context& ctx);
-
 // remaps and optimizes lod0 in place; returns the packed vertex stream for lod-chain generation
 std::vector<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx);
 
@@ -79,7 +59,5 @@ std::vector<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx)
 // the result through the resource manager
 ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<const geometry_full_lod> lods,
                                       std::vector<geometry_full_vertex>& remap_vertices);
-
-ResourceID import_texture(std::string_view name, import_texture_type type, std::span<const u8> data, uvec3 dim);
 
 }

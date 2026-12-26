@@ -49,12 +49,12 @@ int main(int argc, char* argv[]) {
     
     for (const auto& entry : fs::recursive_directory_iterator(data_dir)) {
         if (entry.is_regular_file()) {
-            std::string path = fs::relative(entry.path(), data_dir).string();
+            std::string path = fs::relative(entry.path(), data_dir).generic_string();
             uint64_t size = fs::file_size(entry);
             
             AssetEntry asset;
             std::cout << "Packing " << output_pkg.stem().string() << "://" << path << std::endl;
-	    asset.id = fnv1a_hash(output_pkg.stem().string() + "://" + path);
+	    asset.id = fnv1a_hash(path);
             asset.size = size;
             asset.flags = 0; // Logic for type identification
             
@@ -77,7 +77,7 @@ int main(int argc, char* argv[]) {
 
     // Write package
     std::ofstream pkg(output_pkg, std::ios::binary);
-    PackageHeader header = { 0x50474B50, 1, (uint64_t)index.size(), sizeof(PackageHeader) };
+    PackageHeader header = { 0x50474B50, 2, (uint64_t)index.size(), sizeof(PackageHeader) };
     pkg.write(reinterpret_cast<const char*>(&header), sizeof(PackageHeader));
     pkg.write(reinterpret_cast<const char*>(index.data()), index_array_size);
     for (const auto& data : file_data) {

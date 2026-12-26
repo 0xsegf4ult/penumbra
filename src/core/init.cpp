@@ -70,11 +70,11 @@ bool penumbra_init(const penumbra_init_config& cfg)
 
 void penumbra_shutdown()
 {
-	if(subsystems & PENUMBRA_SUBSYSTEM_PHYSICS)
-		physics_shutdown();
-
 	if(subsystems & PENUMBRA_SUBSYSTEM_RESOURCE)
 		resource_manager_shutdown();
+	
+	if(subsystems & PENUMBRA_SUBSYSTEM_PHYSICS)
+		physics_shutdown();
 
 	if(subsystems & PENUMBRA_SUBSYSTEM_RENDERER)
 		renderer_shutdown();

@@ -19,13 +19,17 @@ set(TRACY_LTO ON CACHE BOOL "" FORCE)
 set(TRACY_ENABLE ${PENUMBRA_ENABLE_TRACY})
 FetchContent_MakeAvailable(tracy)
 
-if(PENUMBRA_BUILD_EDITOR)
+if(PENUMBRA_BUILD_TOOLS)
 	FetchContent_Declare(fastgltf URL https://github.com/spnda/fastgltf/archive/refs/tags/v0.9.0.zip)
 	FetchContent_MakeAvailable(fastgltf)
+endif()
 
+if(PENUMBRA_BUILD_EDITOR OR PENUMBRA_BUILD_TOOLS)
 	FetchContent_Declare(meshoptimizer URL https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.0.zip)
 	FetchContent_MakeAvailable(meshoptimizer)
-	
+endif()
+
+if(PENUMBRA_BUILD_TOOLS)
 	# FetchContent_Declare(ispc_texcomp GIT_REPOSITORY https://github.com/sarc-acl/ISPCTextureCompressor GIT_TAG d35ab81a5c22924438a90969285b4dcd764bd706)
 	FetchContent_Declare(ispc_texcomp GIT_REPOSITORY https://github.com/BeardyKing/ispc_texture_compressor_cmake)
 	set(ISPC_COMPILER_LOCATION "ispc" CACHE STRING "" FORCE)

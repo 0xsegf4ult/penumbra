@@ -8,6 +8,10 @@
 #include <penumbra/renderer.hpp>
 #include <penumbra/renderer_geometry.hpp>
 #include <penumbra/renderer_material.hpp>
+#include <penumbra/resource_format.hpp>
+#include <penumbra/format/geometry.hpp>
+#include <penumbra/format/material.hpp>
+#include <penumbra/format/texture.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -98,6 +102,62 @@ struct renderer_resource_state
 
 static renderer_resource_state* state = nullptr;
 
+static bool section_matches_count(std::span<const u8> bytes, u32 count, size_t element_size)
+{
+	const u64 expected = static_cast<u64>(count) * element_size;
+	return expected == bytes.size();
+}
+
+format::texture_format texture_format_from_gpu(GPUFormat gpu_format)
+{
+	switch(gpu_format)
+	{
+	case GPU_FORMAT_R8_UNORM:		return format::texture_format::r8_unorm;
+	case GPU_FORMAT_RG8_UNORM:		return format::texture_format::rg8_unorm;
+	case GPU_FORMAT_RGBA8_UNORM:		return format::texture_format::rgba8_unorm;
+	case GPU_FORMAT_RGBA8_SRGB:		return format::texture_format::rgba8_srgb;
+	case GPU_FORMAT_BGRA8_SRGB:		return format::texture_format::bgra8_srgb;
+	case GPU_FORMAT_RG16_SFLOAT:		return format::texture_format::rg16_sfloat;
+	case GPU_FORMAT_D16_UNORM:		return format::texture_format::d16_unorm;
+	case GPU_FORMAT_D32_SFLOAT:		return format::texture_format::d32_sfloat;
+	case GPU_FORMAT_R32_UINT:		return format::texture_format::r32_uint;
+	case GPU_FORMAT_B10GR11_UFLOAT:		return format::texture_format::b10gr11_ufloat;
+	case GPU_FORMAT_RGBA16_SFLOAT:		return format::texture_format::rgba16_sfloat;
+	case GPU_FORMAT_RGB10A2_UNORM:		return format::texture_format::rgb10a2_unorm;
+	case GPU_FORMAT_BC4_UNORM:		return format::texture_format::bc4_unorm;
+	case GPU_FORMAT_BC5_UNORM:		return format::texture_format::bc5_unorm;
+	case GPU_FORMAT_BC6H_UFLOAT:		return format::texture_format::bc6h_ufloat;
+	case GPU_FORMAT_BC7_UNORM:		return format::texture_format::bc7_unorm;
+	case GPU_FORMAT_BC7_SRGB:		return format::texture_format::bc7_srgb;
+	default:				return format::texture_format::undefined;
+	}
+}
+
+GPUFormat gpu_format_from_texture_format(format::texture_format tex_format)
+{
+	switch(tex_format)
+	{
+	case format::texture_format::r8_unorm:		return GPU_FORMAT_R8_UNORM;
+	case format::texture_format::rg8_unorm:		return GPU_FORMAT_RG8_UNORM;
+	case format::texture_format::rgba8_unorm:	return GPU_FORMAT_RGBA8_UNORM;
+	case format::texture_format::rgba8_srgb:	return GPU_FORMAT_RGBA8_SRGB;
+	case format::texture_format::bgra8_srgb:	return GPU_FORMAT_BGRA8_SRGB;
+	case format::texture_format::rg16_sfloat:	return GPU_FORMAT_RG16_SFLOAT;
+	case format::texture_format::d16_unorm:		return GPU_FORMAT_D16_UNORM;
+	case format::texture_format::d32_sfloat:	return GPU_FORMAT_D32_SFLOAT;
+	case format::texture_format::r32_uint:		return GPU_FORMAT_R32_UINT;
+	case format::texture_format::b10gr11_ufloat:	return GPU_FORMAT_B10GR11_UFLOAT;
+	case format::texture_format::rgba16_sfloat:	return GPU_FORMAT_RGBA16_SFLOAT;
+	case format::texture_format::rgb10a2_unorm:	return GPU_FORMAT_RGB10A2_UNORM;
+	case format::texture_format::bc4_unorm:		return GPU_FORMAT_BC4_UNORM;
+	case format::texture_format::bc5_unorm:		return GPU_FORMAT_BC5_UNORM;
+	case format::texture_format::bc6h_ufloat:	return GPU_FORMAT_BC6H_UFLOAT;
+	case format::texture_format::bc7_unorm:		return GPU_FORMAT_BC7_UNORM;
+	case format::texture_format::bc7_srgb:		return GPU_FORMAT_BC7_SRGB;
+	default:					return GPU_FORMAT_UNDEFINED;
+	}
+}
+
 static geometry_resource r_internal_geom_import(const geometry_import_desc& desc)
 {
 	bool is_skinned = desc.vertex_skinned != nullptr;	
@@ -130,6 +190,10 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
         u32 coff = renderer_geometry_write_clusters(desc.cluster, desc.cluster_count);
         u32 loff = renderer_geometry_write_lods(desc.lod, desc.lod_count);
 
+	u32 l0_cluster_count = desc.l0_cluster_count;
+	if(!l0_cluster_count && desc.lod && desc.lod_count)
+		l0_cluster_count = desc.lod[0].cluster_count;
+
 	return
 	{
 		voff,
@@ -138,7 +202,7 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
                 desc.index_count,
                 coff,
                 desc.cluster_count,
-                desc.lod[0].cluster_count,
+                l0_cluster_count,
                 loff,
                 desc.lod_count,
                 desc.sphere,
@@ -147,92 +211,204 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
 	};
 }
 
-static bool geometry_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+static bool geometry_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
 {
-	if(hdr_size < sizeof(geometry_resource_header))
+	(void)index;
+	if(!dependencies.empty())
 		return false;
 
-	auto* header = reinterpret_cast<const geometry_resource_header*>(hdr);
+	format::geometry_meta meta{};
+	if(!format::read_section_object(view, format::RESOURCE_SECTION_GEOMETRY_META, meta))
+		return false;
 
-	bool is_skinned = (header->format == VERTEX_FORMAT_SKINNED);
+	const bool is_skinned = meta.vertex_format == static_cast<u32>(format::geometry_vertex_format::skinned);
+	if(!is_skinned && meta.vertex_format != static_cast<u32>(format::geometry_vertex_format::static_mesh))
+		return false;
 
-	u32 vcount = 0;
-	u32 icount = 0;
-	u32 ccount = 0;
+	if(meta.index_width != sizeof(geom_index_format))
+		return false;
 
-	const auto* lod_table = reinterpret_cast<const geom_lod_format*>(data + header->lod_offset);
-	const auto* cluster_table = reinterpret_cast<const geom_cluster_format*>(data + header->cluster_offset);
+	if(meta.vertex_count == 0 || meta.index_count == 0 || meta.cluster_count == 0 || meta.lod_count == 0)
+		return false;
 
-	for(u32 l = 0; l < header->num_lods; l++)
-	{
-		ccount += lod_table[l].cluster_count;
-		for(u32 i = 0; i < lod_table[l].cluster_count; i++)
-		{
-			u32 coff = i + lod_table[l].cluster_offset;
-			vcount += cluster_table[coff].vertex_count;
-			icount += cluster_table[coff].index_count;
-		}
-	}
+	if(meta.l0_cluster_count == 0 || meta.l0_cluster_count > meta.cluster_count)
+		return false;
 
-	geometry_import_desc import_desc;
-	import_desc.vertex_count = vcount;
-	import_desc.index_count = icount;
-	import_desc.cluster_count = ccount;
-	import_desc.lod_count = header->num_lods;
-	import_desc.sphere = header->sphere;
-	
+	const auto index_section = view.section(format::RESOURCE_SECTION_GEOMETRY_INDEX);
+	const auto cluster_section = view.section(format::RESOURCE_SECTION_GEOMETRY_CLUSTER);
+	const auto lod_section = view.section(format::RESOURCE_SECTION_GEOMETRY_LOD);
+
+	if(!section_matches_count(index_section, meta.index_count, sizeof(geom_index_format)) ||
+		!section_matches_count(cluster_section, meta.cluster_count, sizeof(geom_cluster_format)) ||
+		!section_matches_count(lod_section, meta.lod_count, sizeof(geom_lod_format)))
+		return false;
+
+	geometry_import_desc desc{};
+	desc.vertex_count = meta.vertex_count;
+	desc.index_count = meta.index_count;
+	desc.cluster_count = meta.cluster_count;
+	desc.lod_count = meta.lod_count;
+	desc.l0_cluster_count = meta.l0_cluster_count;
+	desc.sphere = vec4{meta.sphere[0], meta.sphere[1], meta.sphere[2], meta.sphere[3]};
+
 	if(is_skinned)
 	{
-		import_desc.vertex_skinned = reinterpret_cast<const geom_skinned_format*>(data + header->vpos_offset);
+		const auto skinned_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_SKINNED);
+		if(!section_matches_count(skinned_section, meta.vertex_count, sizeof(geom_skinned_format)))
+			return false;
+
+		if(!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS).empty() ||
+			!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV).empty() ||
+			!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN).empty())
+			return false;
+
+		desc.vertex_skinned = reinterpret_cast<const geom_skinned_format*>(skinned_section.data());
 	}
 	else
 	{
-		import_desc.vertex_pos = reinterpret_cast<const geom_position_format*>(data + header->vpos_offset);
-		import_desc.vertex_uv = reinterpret_cast<const geom_uv_format*>(data + header->vuv_offset);
-		import_desc.vertex_nor_tan = reinterpret_cast<const geom_nor_tan_format*>(data + header->vnorms_offset);
+		if(!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_SKINNED).empty())
+			return false;
+
+		const auto pos_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS);
+		const auto uv_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV);
+		const auto nor_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN);
+
+		if(!section_matches_count(pos_section, meta.vertex_count, sizeof(geom_position_format)) ||
+			!section_matches_count(uv_section, meta.vertex_count, sizeof(geom_uv_format)) ||
+			!section_matches_count(nor_section, meta.vertex_count, sizeof(geom_nor_tan_format)))
+			return false;
+
+		desc.vertex_pos = reinterpret_cast<const geom_position_format*>(pos_section.data());
+		desc.vertex_uv = reinterpret_cast<const geom_uv_format*>(uv_section.data());
+		desc.vertex_nor_tan = reinterpret_cast<const geom_nor_tan_format*>(nor_section.data());
 	}
 
-	import_desc.index = reinterpret_cast<const geom_index_format*>(data + header->index_offset);
-	import_desc.cluster = reinterpret_cast<const geom_cluster_format*>(data + header->cluster_offset);
-	import_desc.lod = reinterpret_cast<const geom_lod_format*>(data + header->lod_offset);
+	desc.index = reinterpret_cast<const geom_index_format*>(index_section.data());
+	desc.cluster = reinterpret_cast<const geom_cluster_format*>(cluster_section.data());
+	desc.lod = reinterpret_cast<const geom_lod_format*>(lod_section.data());
 
-	*(geometry_resource*)out_buffer = r_internal_geom_import(import_desc);	
+	*(geometry_resource*)out_buffer = r_internal_geom_import(desc);
 
 	return true;
 }
 
-static bool texture_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+static bool texture_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
 {
-	if(hdr_size < sizeof(texture_resource_header))
+	(void)index;
+	if(!dependencies.empty())
 		return false;
 
-	const auto* header = reinterpret_cast<const texture_resource_header*>(hdr);
-	const auto* res_table = reinterpret_cast<const texture_subresource*>(data);
-	
-	u32 tex_size = 0u;
-	u32 num_mips = 0u;
-	u32 num_layers = 0u;
-	for(u32 l = 0; l < header->num_subres; l++)
+	format::texture_meta meta{};
+	if(!format::read_section_object(view, format::RESOURCE_SECTION_TEXTURE_META, meta))
+		return false;
+
+	const auto dimension = static_cast<format::texture_dimension>(meta.dimension);
+	const auto texture_format = static_cast<format::texture_format>(meta.format);
+	if(meta.format == 0 || meta.format >= static_cast<u32>(format::texture_format::count))
+		return false;
+
+	if(format::texture_format_size(texture_format, 1u, 1u, 1u) == 0)
+		return false;
+
+	if(meta.width == 0 || meta.height == 0 || meta.mip_count == 0 || meta.layer_count == 0)
+		return false;
+
+	if(meta.mip_count > 32)
+		return false;
+
+	GPUTextureType gpu_type{GPU_TEXTURE_2D};
+	u32 gpu_layers = 1u;
+	u32 expected_subresources = 0u;
+
+	switch(dimension)
 	{
-		tex_size += res_table[l].data_size_bytes;
-		num_mips = std::max(num_mips, res_table[l].level + 1);
-		num_layers = std::max(num_layers, res_table[l].layer + 1);
+	case format::texture_dimension::d2:
+		if(meta.layer_count != 1 || meta.depth != 1)
+			return false;
+		gpu_type = GPU_TEXTURE_2D;
+		gpu_layers = 1u;
+		expected_subresources = meta.mip_count;
+		break;
+	case format::texture_dimension::d2_array:
+		if(meta.depth != 1)
+			return false;
+		gpu_type = GPU_TEXTURE_2D_ARRAY;
+		gpu_layers = meta.layer_count;
+		expected_subresources = meta.mip_count * meta.layer_count;
+		break;
+	case format::texture_dimension::d3:
+		if(meta.layer_count != 1 || meta.depth == 0)
+			return false;
+		gpu_type = GPU_TEXTURE_3D;
+		gpu_layers = 1u;
+		expected_subresources = meta.mip_count;
+		break;
+	case format::texture_dimension::cube:
+		if(meta.depth != 1 || meta.layer_count < 6 || meta.layer_count % 6 != 0)
+			return false;
+		gpu_type = GPU_TEXTURE_CUBE;
+		gpu_layers = meta.layer_count;
+		expected_subresources = meta.mip_count * meta.layer_count;
+		break;
+	default:
+		return false;
 	}
+
+	if(meta.subresource_count != expected_subresources)
+		return false;
+
+	const auto subresource_section = view.section(format::RESOURCE_SECTION_TEXTURE_SUBRESOURCES);
+	const auto data_section = view.section(format::RESOURCE_SECTION_TEXTURE_DATA);
+	if(!section_matches_count(subresource_section, meta.subresource_count, sizeof(format::texture_subresource)))
+		return false;
+	if(data_section.empty())
+		return false;
+
+	u64 expected_offset = 0;
+	for(u32 i = 0; i < meta.subresource_count; i++)
+	{
+		format::texture_subresource entry{};
+		memcpy(&entry, subresource_section.data() + static_cast<size_t>(i) * sizeof(entry), sizeof(entry));
+
+		const u32 expected_mip = (dimension == format::texture_dimension::d3) ? i : (i / meta.layer_count);
+		const u32 expected_layer = (dimension == format::texture_dimension::d3) ? 0u : (i % meta.layer_count);
+
+		const u32 expected_width = std::max(1u, meta.width >> expected_mip);
+		const u32 expected_height = std::max(1u, meta.height >> expected_mip);
+		const u32 expected_depth = (dimension == format::texture_dimension::d3)
+			? std::max(1u, meta.depth >> expected_mip)
+			: 1u;
+
+		if(entry.mip != expected_mip || entry.layer != expected_layer || entry.reserved != 0u)
+			return false;
+		if(entry.width != expected_width || entry.height != expected_height || entry.depth != expected_depth)
+			return false;
+
+		const u64 expected_size = format::texture_format_size(texture_format, expected_width, expected_height, expected_depth);
+		if(!expected_size || entry.size != expected_size || entry.offset != expected_offset)
+			return false;
+
+		if(expected_offset > UINT64_MAX - entry.size)
+			return false;
+		expected_offset += entry.size;
+	}
+
+	if(expected_offset != data_section.size())
+		return false;
 
 	GPUTexture tex = gpu_create_texture
 	({
-		.type = num_layers == 6 ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D,
-		.dim = {res_table[0].width, res_table[0].height, 1u},
-		.mip_count = num_mips,
-		.layer_count = num_layers,
-		.format = header->format,
+		.type = gpu_type,
+		.dim = {meta.width, meta.height, dimension == format::texture_dimension::d3 ? meta.depth : 1u},
+		.mip_count = meta.mip_count,
+		.layer_count = gpu_layers,
+		.format = gpu_format_from_texture_format(texture_format),
 		.usage = GPU_TEXTURE_SAMPLED
 	});
 
-	u32 data_offset = header->num_subres * sizeof(texture_subresource);
-	renderer_write_texture(tex, {data + data_offset + res_table[0].data_offset, tex_size}, num_mips, num_layers);
-	
-	GPUTextureDescriptor descriptor = gpu_texture_view_descriptor(tex, {.type = num_layers == 6 ? GPU_TEXTURE_CUBE : GPU_TEXTURE_2D, .format = header->format});
+	renderer_write_texture(tex, data_section, meta.mip_count, gpu_layers);
+
+	GPUTextureDescriptor descriptor = gpu_texture_view_descriptor(tex, {.type = gpu_type, .format = gpu_format_from_texture_format(texture_format)});
 
 	auto* res = reinterpret_cast<texture_resource*>(out_buffer);
 	res->texture = tex;
@@ -242,39 +418,104 @@ static bool texture_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8*
 	return true;
 }
 
-static bool material_on_load(u32 index, const u8* hdr, size_t hdr_size, const u8* data, size_t data_size, u8* out_buffer)
+static bool material_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
 {
-	if(data_size < sizeof(material_file_format))
+	format::material_meta meta{};
+	if(!format::read_section_object(view, format::RESOURCE_SECTION_MATERIAL_META, meta))
 		return false;
 
-	auto* mtl = reinterpret_cast<const material_file_format*>(data);
+	constexpr u32 known_flags =
+		MATERIAL_ALPHA_MASK |
+		MATERIAL_ALPHA_BLEND |
+		MATERIAL_DOUBLE_SIDED |
+		MATERIAL_CLEARCOAT |
+		MATERIAL_ANISOTROPIC;
+	if(meta.flags & ~known_flags)
+		return false;
 
-	material_resource tmp
+	auto dependency_slot = [&](u32 dep_index) -> ResourceID
 	{
-		.factors = mtl->factors,
-		.flags = mtl->flags,
-		.albedo = mtl->albedo ? resource_manager_load_by_id(mtl->albedo) : 0,
-		.mro = mtl->mro ? resource_manager_load_by_id(mtl->mro) : 0,
-		.normalmap = mtl->normalmap ? resource_manager_load_by_id(mtl->normalmap) : 0,
-		.emissive = mtl->emissive ? resource_manager_load_by_id(mtl->emissive) : 0,
-		.clearcoat = mtl->clearcoat
+		if(dep_index == format::invalid_dependency)
+			return ResourceID{};
+		if(dep_index >= dependencies.size())
+			return ResourceID{};
+		return dependencies[dep_index];
 	};
-	
-	u32 albedo_handle = mtl->albedo ? ((texture_resource*)resource_manager_get(mtl->albedo, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
-	u32 mro_handle = mtl->mro ? ((texture_resource*)resource_manager_get(mtl->mro, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
-	u32 normalmap_handle = mtl->normalmap ? ((texture_resource*)resource_manager_get(mtl->normalmap, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
-	u32 emissive_handle = mtl->emissive ? ((texture_resource*)resource_manager_get(mtl->emissive, RESOURCE_TYPE_TEXTURE))->descriptor.handle : 0u;
+
+	auto valid_dependency = [&](u32 dep_index)
+	{
+		return dep_index == format::invalid_dependency || dep_index < dependencies.size();
+	};
+
+	if(!valid_dependency(meta.albedo_dep) ||
+		!valid_dependency(meta.mro_dep) ||
+		!valid_dependency(meta.normalmap_dep) ||
+		!valid_dependency(meta.emissive_dep))
+		return false;
+
+	if(dependencies.size() > 4)
+		return false;
+
+	bool referenced[4] = {};
+	const u32 dependency_slots[4] = {meta.albedo_dep, meta.mro_dep, meta.normalmap_dep, meta.emissive_dep};
+	for(u32 slot : dependency_slots)
+	{
+		if(slot == format::invalid_dependency)
+			continue;
+		referenced[slot] = true;
+	}
+	for(u32 i = 0; i < dependencies.size(); i++)
+	{
+		if(!referenced[i])
+			return false;
+	}
+
+	material_resource tmp{};
+	tmp.factors.albedo = vec4{meta.albedo[0], meta.albedo[1], meta.albedo[2], meta.albedo[3]};
+	tmp.factors.roughness = meta.roughness;
+	tmp.factors.metallic = meta.metallic;
+	tmp.factors.normal = meta.normal;
+	tmp.factors.reflectivity = meta.reflectivity;
+	tmp.factors.alpha_cf = meta.alpha_cf;
+	tmp.factors.emissive = vec3{meta.emissive[0], meta.emissive[1], meta.emissive[2]};
+	tmp.flags = meta.flags;
+	tmp.albedo = dependency_slot(meta.albedo_dep);
+	tmp.mro = dependency_slot(meta.mro_dep);
+	tmp.normalmap = dependency_slot(meta.normalmap_dep);
+	tmp.emissive = dependency_slot(meta.emissive_dep);
+	tmp.clearcoat.factor = meta.clearcoat_factor;
+	tmp.clearcoat.roughness_factor = meta.clearcoat_roughness_factor;
+
+	auto texture_handle = [](ResourceID rid) -> u32
+	{
+		if(!rid)
+			return 0u;
+
+		auto* tex = reinterpret_cast<texture_resource*>(resource_manager_get(rid, RESOURCE_TYPE_TEXTURE));
+		return tex ? tex->descriptor.handle : 0u;
+	};
+
+	const u32 albedo_handle = texture_handle(tmp.albedo);
+	const u32 mro_handle = texture_handle(tmp.mro);
+	const u32 normalmap_handle = texture_handle(tmp.normalmap);
+	const u32 emissive_handle = texture_handle(tmp.emissive);
+
+	if((tmp.albedo && !albedo_handle) ||
+		(tmp.mro && !mro_handle) ||
+		(tmp.normalmap && !normalmap_handle) ||
+		(tmp.emissive && !emissive_handle))
+		return false;
 
 	*(material_resource*)out_buffer = tmp;
 	renderer_write_material(index, 
 	{
-		.factors = mtl->factors,
-		.flags = mtl->flags,
+		.factors = tmp.factors,
+		.flags = tmp.flags,
 		.albedo = albedo_handle,
 		.mro = mro_handle,
 		.normalmap = normalmap_handle,
 		.emissive = emissive_handle,
-		.clearcoat = mtl->clearcoat
+		.clearcoat = tmp.clearcoat
 	});
 
 	return true;
@@ -406,10 +647,23 @@ static streambuffer_chunk& stream_buffer_acquire(size_t size)
 		panic(msg.c_str());
 	}
 
+	// Buffer/image copies require offsets to be aligned to the texel block size.
+	// 16 bytes covers every supported uncompressed and block-compressed format.
+	static constexpr size_t stream_buffer_alignment = 16u;
+
+	auto next_head = [](u32 head)
+	{
+		return (static_cast<size_t>(head) + (stream_buffer_alignment - 1u)) & ~(stream_buffer_alignment - 1u);
+	};
+
 	for(auto& chunk: state->streambuffer)
 	{
-		if(chunk.head + size <= streambuffer_chunk::size)
+		const size_t aligned_head = next_head(chunk.head);
+		if(aligned_head + size <= streambuffer_chunk::size)
+		{
+			chunk.head = static_cast<u32>(aligned_head);
 			return chunk;
+		}
 	}
 
 

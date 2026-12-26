@@ -1,6 +1,5 @@
 #include <core.hpp>
 #include <import/qmap.hpp>
-#include <import/gltf.hpp>
 #include <world/state.hpp>
 #include <world/envmap.hpp>
 #include <world/prefab.hpp>
@@ -17,18 +16,132 @@
 
 #include <penumbra/cvar.hpp>
 #include <penumbra/gpu.hpp>
+#include <penumbra/log.hpp>
+#include <penumbra/math/transform.hpp>
 #include <penumbra/physics.hpp>
 #include <penumbra/renderer.hpp>
+#include <penumbra/resource.hpp>
 #include <penumbra/window.hpp>
 #include <penumbra/ui.hpp>
 #include <penumbra/anim.hpp>
+#include <penumbra/world/manifest.hpp>
 
 #include <tracy/Tracy.hpp>
 
+#include <filesystem>
+#include <format>
 #include <memory>
 
 namespace penumbra
 {
+
+namespace
+{
+
+vfs_path resolve_manifest_input(const vfs_path& input)
+{
+	const std::string raw = input.string();
+	const auto scheme_pos = raw.find("://");
+	if(scheme_pos != std::string::npos)
+	{
+		const std::string package = raw.substr(0, scheme_pos);
+		if(!package.empty())
+		{
+			std::error_code ec;
+			const vfs_path pkg = vfs_path{package + ".pkg"};
+			if(std::filesystem::is_regular_file(pkg, ec))
+				vfs_mount(pkg);
+		}
+		return input;
+	}
+
+	std::error_code ec;
+	if(input.extension() == ".pkg")
+	{
+		vfs_mount(input);
+		return vfs_path{input.stem().string() + "://world.manifest"};
+	}
+
+	// Accept a bare package stem such as "qmv2_arena" as well as a .pkg path.
+	vfs_path package = input;
+	package += ".pkg";
+	if(std::filesystem::is_regular_file(package, ec))
+	{
+		vfs_mount(package);
+		return vfs_path{input.stem().string() + "://world.manifest"};
+	}
+
+	if(std::filesystem::is_directory(input, ec))
+	{
+		const vfs_path manifest = input / "world.manifest";
+		if(std::filesystem::is_regular_file(manifest, ec))
+			return manifest;
+	}
+
+	return input;
+}
+
+u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, const vfs_path& manifest_path)
+{
+	u32 loaded = 0;
+
+	for(u32 i = 0; i < manifest.header.mesh_count; i++)
+	{
+		const world_staticmesh_entry& entry = manifest.meshes[i];
+
+		const std::string_view geometry_ref = world_manifest_path(manifest, entry.geometry);
+		if(geometry_ref.empty())
+		{
+			log::error("editor: manifest mesh {} has an empty geometry path", i);
+			continue;
+		}
+
+		const vfs_path geometry_path = vfs_resolve_relative(manifest_path, geometry_ref);
+		const ResourceID geometry_id = resource_manager_load(geometry_path);
+		if(!resource_manager_get(geometry_id, RESOURCE_TYPE_GEOMETRY))
+		{
+			log::error("editor: failed to load manifest mesh {} geometry [{}]", i, geometry_ref);
+			continue;
+		}
+
+		ResourceID material_id{};
+		const std::string_view material_ref = world_manifest_path(manifest, entry.material);
+		if(!material_ref.empty())
+		{
+			const vfs_path material_path = vfs_resolve_relative(manifest_path, material_ref);
+			material_id = resource_manager_load(material_path);
+			if(!resource_manager_get(material_id, RESOURCE_TYPE_MATERIAL))
+			{
+				log::warn("editor: failed to load manifest mesh {} material [{}]", i, material_ref);
+				material_id = ResourceID{};
+			}
+		}
+
+		const renderObjectID renderer_id = renderer_world_insert_object
+		({
+			.transform = entry.transform,
+			.geometry = geometry_id,
+			.material = material_id
+		});
+
+		if(!renderer_id)
+		{
+			log::error("editor: failed to insert manifest mesh {} into renderer", i);
+			continue;
+		}
+
+		const auto [translation, rotation, scale] = decompose(entry.transform);
+		const ecs::entity entity = world.spawn(std::format("mesh_{}", i));
+		world.entities.get<Transform>(entity) = Transform{translation, rotation, scale};
+		add_entity_as_child(world.entities, world.root, entity);
+		world.entities.emplace<render_object_component>(entity, geometry_id, material_id, renderer_id);
+		loaded++;
+	}
+
+	return loaded;
+}
+
+}
 
 Editor::Editor(window_t wnd, WorldState* ws, int argc, const char** argv) : window{wnd}, world{ws}
 {
@@ -46,6 +159,14 @@ Editor::Editor(window_t wnd, WorldState* ws, int argc, const char** argv) : wind
 	vfs_path def_prefab = "bistrov2";
 	if(argc >= 2)
 		def_prefab = argv[1];
+
+	const vfs_path manifest_path = resolve_manifest_input(def_prefab);
+	const world_manifest manifest = world_load_manifest(manifest_path);
+	if(manifest.meshes)
+	{
+		const u32 loaded = load_manifest_meshes(*world, manifest, manifest_path);
+		log::info("editor: spawned {} of {} manifest meshes", loaded, manifest.header.mesh_count);
+	}
 /*
 	qmap_import_context import_ctx{world};
 	import_qmap(import_ctx, def_prefab);*/
@@ -198,32 +319,10 @@ void Editor::draw_ui()
 	ImGuiID dockspace_id = ImGui::GetID("Dockspace");
 	ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);
 
-	import_popup_id = ImGui::GetID("Import GLTF");
-
 	menubar_draw();
 
 	for(auto& widget : widgets)
 		widget->draw();
-
-	if(ImGui::BeginPopupModal("Import GLTF", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-	{
-		static std::string gltf_path = "";
-		ImGui::InputText("Path", &gltf_path);
-		if(ImGui::Button("Import"))
-		{
-			gltf_import_context ctx{.world = world};
-			import_gltf(ctx, gltf_path);
-			ImGui::CloseCurrentPopup();
-		}
-
-		ImGui::SameLine();
-		if(ImGui::Button("Cancel"))
-		{
-			ImGui::CloseCurrentPopup();
-		}
-
-		ImGui::EndPopup();
-	}
 
 	ImGui::End();
 }
@@ -234,20 +333,6 @@ void Editor::menubar_draw()
 	{
 		if(ImGui::Button("Run"))
 		{
-		}
-
-		if(ImGui::BeginMenu("File"))
-		{
-			if(ImGui::BeginMenu("Import"))
-			{
-				if(ImGui::MenuItem("GLTF"))
-				{
-					ImGui::OpenPopup(import_popup_id);
-				}
-
-				ImGui::EndMenu();
-			}
-			ImGui::EndMenu();
 		}
 
 		if(ImGui::BeginMenu("Tools"))

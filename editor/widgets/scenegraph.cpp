@@ -2,6 +2,7 @@
 #include <widgets/widget.hpp>
 #include <world/state.hpp>
 #include <world/prefab.hpp>
+#include <world/manifest.hpp>
 #include <world/components/terrain.hpp>
 
 #include <penumbra/ecs.hpp>
@@ -93,7 +94,7 @@ bool ScenegraphView::tree_draw(ecs::entity ent, u32& ctr)
 		ImGui::EndDisabled();
 		if(ImGui::MenuItem("Export"))
 		{
-			//export_prefab(*world, ent, vfs_path{"export"} / graph.get<entity_name>(ent));
+//			export_manifest(*world, ent, vfs_path{"export"} / graph.get<entity_name>(ent));
 		}
 
 		ImGui::EndPopup();

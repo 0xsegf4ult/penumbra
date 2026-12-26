@@ -32,6 +32,15 @@ enum physicsMotionType : u8
 	PHYSICS_MOTION_CCD
 };
 
+enum physicsShapeType : u8
+{
+	PHYSICS_SHAPE_BOX,
+	PHYSICS_SHAPE_SPHERE,
+	PHYSICS_SHAPE_CAPSULE,
+	PHYSICS_SHAPE_HULL,
+	PHYSICS_SHAPE_MESH
+};
+
 struct physicsBodyDesc
 {
 	physicsBodyType type{PHYSICS_BODY_DYNAMIC};

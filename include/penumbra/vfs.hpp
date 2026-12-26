@@ -3,6 +3,7 @@
 #include <penumbra/types.hpp>
 #include <expected>
 #include <filesystem>
+#include <string_view>
 
 namespace penumbra
 {
@@ -23,6 +24,7 @@ void vfs_mount(const vfs_path& physical_path);
 
 vfs_slice vfs_open(const vfs_path& path);
 vfs_slice vfs_open_by_id(u64 id);
+vfs_path vfs_resolve_relative(const vfs_path& source, std::string_view reference);
 
 void vfs_close(vfs_slice file);
 

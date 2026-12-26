@@ -1,5 +1,7 @@
 #include <penumbra/types.hpp>
 #include <penumbra/resource.hpp>
+#include <penumbra/resource_format.hpp>
+#include <penumbra/format/texture.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/math/vector.hpp>
@@ -14,6 +16,7 @@
 #include <fstream>
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <filesystem>
 #include <span>
@@ -98,30 +101,61 @@ namespace penumbra
 		return vec3::normalize(tangentX * h.x + tangentY * h.y + normal * h.z);
 	}
 
-	void write_texture_asset(const std::string& filepath, GPUFormat format, u32 num_layers, const std::vector<u8>& encoded_data, const std::vector<texture_subresource>& subres_desc)
+	void write_texture_asset(
+		const std::string& filepath,
+		GPUFormat format,
+		format::texture_dimension dimension,
+		u32 width,
+		u32 height,
+		u32 depth,
+		u32 mip_count,
+		u32 layer_count,
+		const std::vector<u8>& encoded_data,
+		const std::vector<format::texture_subresource>& subres_desc)
 	{
-		resource_header res_hdr{};
-		res_hdr.magic = RESOURCE_MAGIC; // 0x53455250
-		res_hdr.version = RESOURCE_VERSION; // 1
-		res_hdr.type = RESOURCE_TYPE_TEXTURE;
-		res_hdr.flags = 0;
-		res_hdr.header_size = sizeof(resource_header) + sizeof(texture_resource_header);
-		res_hdr.payload_size = subres_desc.size() * sizeof(texture_subresource) + encoded_data.size();
-		res_hdr.raw_size = res_hdr.payload_size;
-		res_hdr.checksum = 0;
-		res_hdr.padding = 0;
+		const format::texture_format wire_format = texture_format_from_gpu(format);
+		if(wire_format == format::texture_format::undefined)
+		{
+			std::cerr << "Unsupported texture format for " << filepath << std::endl;
+			return;
+		}
 
-		texture_resource_header tex_hdr{};
-		tex_hdr.format = format;
-		tex_hdr.num_subres = static_cast<u32>(subres_desc.size());
-		tex_hdr.subres_desc_offset = 0;
-		tex_hdr.padding = 0;
+		format::texture_meta meta{};
+		meta.dimension = static_cast<u32>(dimension);
+		meta.format = static_cast<u32>(wire_format);
+		meta.width = width;
+		meta.height = height;
+		meta.depth = depth;
+		meta.mip_count = mip_count;
+		meta.layer_count = layer_count;
+		meta.subresource_count = static_cast<u32>(subres_desc.size());
+
+		const format::resource_section_input sections[] =
+		{
+			{format::RESOURCE_SECTION_TEXTURE_META, 0u, std::span<const u8>{reinterpret_cast<const u8*>(&meta), sizeof(meta)}},
+			{format::RESOURCE_SECTION_TEXTURE_SUBRESOURCES, 0u, std::span<const u8>{reinterpret_cast<const u8*>(subres_desc.data()), subres_desc.size() * sizeof(format::texture_subresource)}},
+			{format::RESOURCE_SECTION_TEXTURE_DATA, 0u, std::span<const u8>{encoded_data.data(), encoded_data.size()}}
+		};
+
+		std::vector<u8> bytes;
+		const char* error = nullptr;
+		if(!format::write_resource(RESOURCE_TYPE_TEXTURE, format::texture_schema_version, sections, bytes, &error))
+		{
+			std::cerr << "Failed to write texture asset " << filepath << ": "
+			          << (error ? error : "unknown error") << std::endl;
+			return;
+		}
 
 		std::ofstream out(filepath, std::ios::binary);
-		out.write(reinterpret_cast<const char*>(&res_hdr), sizeof(res_hdr));
-		out.write(reinterpret_cast<const char*>(&tex_hdr), sizeof(tex_hdr));
-		out.write(reinterpret_cast<const char*>(subres_desc.data()), subres_desc.size() * sizeof(texture_subresource));
-		out.write(reinterpret_cast<const char*>(encoded_data.data()), encoded_data.size());
+		if(!out)
+		{
+			std::cerr << "Failed to open " << filepath << " for writing" << std::endl;
+			return;
+		}
+
+		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		if(!out)
+			std::cerr << "Failed to write " << filepath << std::endl;
 	}
 
 	static u16 float_to_half(float value) 
@@ -203,7 +237,7 @@ int main(int argc, char* argv[])
 	u32 env_mips = get_mip_levels(env_res, env_res);
 	std::cout << "Generating Env Map (" << env_res << "x" << env_res << ", mips=" << env_mips << ")..." << std::endl;
 
-	std::vector<texture_subresource> env_subres;
+	std::vector<format::texture_subresource> env_subres;
 	std::vector<u8> env_pixels_all;
 	u32 env_data_offset = 0;
 
@@ -236,13 +270,15 @@ int main(int argc, char* argv[])
 			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
 			u32 size_bytes = gpu_format_size(dst_fmt, cur_res, cur_res, 1u);
-			env_subres.push_back(texture_subresource{
+			env_subres.push_back(format::texture_subresource{
+				.mip = level,
+				.layer = layer,
 				.width = cur_res,
 				.height = cur_res,
-				.level = level,
-				.layer = layer,
-				.data_offset = env_data_offset,
-				.data_size_bytes = size_bytes
+				.depth = 1u,
+				.reserved = 0u,
+				.offset = env_data_offset,
+				.size = size_bytes
 			});
 
 			size_t old_size = env_pixels_all.size();
@@ -253,7 +289,7 @@ int main(int argc, char* argv[])
 	}
 
 	std::string env_out = prefix + "_env";
-	write_texture_asset(env_out, dst_fmt, 6, env_pixels_all, env_subres);
+	write_texture_asset(env_out, dst_fmt, format::texture_dimension::cube, env_res, env_res, 1u, env_mips, 6u, env_pixels_all, env_subres);
 	std::cout << "Wrote " << env_out << std::endl;
 
 	// ==========================================
@@ -262,7 +298,7 @@ int main(int argc, char* argv[])
 	u32 irr_res = 32;
 	std::cout << "Generating Diffuse Irradiance Map (" << irr_res << "x" << irr_res << ")..." << std::endl;
 
-	std::vector<texture_subresource> irr_subres;
+	std::vector<format::texture_subresource> irr_subres;
 	std::vector<u8> irr_pixels_all;
 	u32 irr_data_offset = 0;
 
@@ -319,13 +355,15 @@ int main(int argc, char* argv[])
 		surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
 		u32 size_bytes = gpu_format_size(dst_fmt, irr_res, irr_res, 1u);
-		irr_subres.push_back(texture_subresource{
+		irr_subres.push_back(format::texture_subresource{
+			.mip = 0u,
+			.layer = layer,
 			.width = irr_res,
 			.height = irr_res,
-			.level = 0,
-			.layer = layer,
-			.data_offset = irr_data_offset,
-			.data_size_bytes = size_bytes
+			.depth = 1u,
+			.reserved = 0u,
+			.offset = irr_data_offset,
+			.size = size_bytes
 		});
 
 		size_t old_size = irr_pixels_all.size();
@@ -335,7 +373,7 @@ int main(int argc, char* argv[])
 	}
 
 	std::string irr_out = prefix + "_irr";
-	write_texture_asset(irr_out, dst_fmt, 6, irr_pixels_all, irr_subres);
+	write_texture_asset(irr_out, dst_fmt, format::texture_dimension::cube, irr_res, irr_res, 1u, 1u, 6u, irr_pixels_all, irr_subres);
 	std::cout << "Wrote " << irr_out << std::endl;
 
 	// ==========================================
@@ -345,7 +383,7 @@ int main(int argc, char* argv[])
 	u32 spec_mips = get_mip_levels(spec_res, spec_res);
 	std::cout << "Generating Specular Prefiltered Map (" << spec_res << "x" << spec_res << ", mips=" << spec_mips << ")..." << std::endl;
 
-	std::vector<texture_subresource> spec_subres;
+	std::vector<format::texture_subresource> spec_subres;
 	std::vector<u8> spec_pixels_all;
 	u32 spec_data_offset = 0;
 
@@ -407,13 +445,15 @@ int main(int argc, char* argv[])
 			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
 			u32 size_bytes = gpu_format_size(dst_fmt, cur_res, cur_res, 1u);
-			spec_subres.push_back(texture_subresource{
+			spec_subres.push_back(format::texture_subresource{
+				.mip = level,
+				.layer = static_cast<u32>(layer),
 				.width = cur_res,
 				.height = cur_res,
-				.level = level,
-				.layer = static_cast<u16>(layer),
-				.data_offset = spec_data_offset,
-				.data_size_bytes = size_bytes
+				.depth = 1u,
+				.reserved = 0u,
+				.offset = spec_data_offset,
+				.size = size_bytes
 			});
 
 			size_t old_size = spec_pixels_all.size();
@@ -424,7 +464,7 @@ int main(int argc, char* argv[])
 	}
 
 	std::string spec_out = prefix + "_spec";
-	write_texture_asset(spec_out, dst_fmt, 6, spec_pixels_all, spec_subres);
+	write_texture_asset(spec_out, dst_fmt, format::texture_dimension::cube, spec_res, spec_res, 1u, spec_mips, 6u, spec_pixels_all, spec_subres);
 	std::cout << "Wrote " << spec_out << std::endl;
 
 	stbi_image_free(hdr_data);
