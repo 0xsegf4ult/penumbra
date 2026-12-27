@@ -1,19 +1,20 @@
-#include "world_import.hpp"
+#include <penumbra/asset_baker/asset_store.hpp>
+#include <penumbra/asset_baker/geometry.hpp>
+#include <penumbra/asset_baker/manifest.hpp>
+#include <penumbra/asset_baker/material.hpp>
+#include <penumbra/asset_baker/texture.hpp>
 
-#include <penumbra/hash.hpp>
 #include <penumbra/math/transform.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
-#include <penumbra/format/material.hpp>
-#include <penumbra/world/manifest.hpp>
+#include <penumbra/types.hpp>
 
 #include <fastgltf/core.hpp>
+#include <fastgltf/tools.hpp>
 #include <fastgltf/types.hpp>
 
-#include <algorithm>
-#include <cctype>
-#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -22,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -29,174 +31,25 @@
 
 using std::memcpy;
 
+template<>
+struct fastgltf::ElementTraits<penumbra::vec2> : fastgltf::ElementTraitsBase<penumbra::vec2, fastgltf::AccessorType::Vec2, float> {};
+
+template<>
+struct fastgltf::ElementTraits<penumbra::vec3> : fastgltf::ElementTraitsBase<penumbra::vec3, fastgltf::AccessorType::Vec3, float> {};
+
+template<>
+struct fastgltf::ElementTraits<penumbra::vec4> : fastgltf::ElementTraitsBase<penumbra::vec4, fastgltf::AccessorType::Vec4, float> {};
+
 namespace penumbra::world_import
 {
 
 namespace
 {
 
-constexpr u64 fnv_basis = 0xcbf29ce484222325ULL;
-constexpr u64 fnv_prime = 0x100000001b3ULL;
-
-u64 fnv_append(u64 hash, const u8* data, size_t size)
-{
-	for(size_t i = 0; i < size; i++)
-	{
-		hash ^= static_cast<u64>(data[i]);
-		hash *= fnv_prime;
-	}
-	return hash;
-}
-
-template<typename StringLike>
-std::string pmr_to_string(const StringLike& str)
+std::string pmr_to_string(const auto& str)
 {
 	return std::string{str.data(), str.size()};
 }
-
-void append_bytes(std::vector<u8>& out, const void* data, size_t size)
-{
-	if(size == 0)
-		return;
-
-	const auto* bytes = static_cast<const u8*>(data);
-	out.insert(out.end(), bytes, bytes + size);
-}
-
-}
-
-u64 hash_bytes(std::span<const u8> bytes)
-{
-	return fnv_append(fnv_basis, bytes.data(), bytes.size());
-}
-
-u64 hash_content(std::string_view tag, std::span<const u8> bytes)
-{
-	u64 hash = hash_bytes(std::span{reinterpret_cast<const u8*>(tag.data()), tag.size()});
-	return fnv_append(hash, bytes.data(), bytes.size());
-}
-
-std::string sanitize_name(std::string_view name, std::string_view fallback)
-{
-	std::string out;
-	out.reserve(name.size());
-
-	for(unsigned char ch : name)
-	{
-		if(std::isalnum(ch) || ch == '_' || ch == '-')
-			out.push_back(static_cast<char>(ch));
-		else if(!out.empty() && out.back() != '_')
-			out.push_back('_');
-	}
-
-	while(!out.empty() && out.front() == '_')
-		out.erase(out.begin());
-	while(!out.empty() && out.back() == '_')
-		out.pop_back();
-
-	if(out.empty())
-		out = std::string{fallback};
-
-	if(out.size() > 48)
-		out.resize(48);
-	while(!out.empty() && out.back() == '_')
-		out.pop_back();
-
-	if(out.empty())
-		out = "asset";
-
-	return out;
-}
-
-asset_store::asset_store(std::filesystem::path root)
-	: root_(std::move(root))
-{
-	constexpr const char* categories[] = {"geometry", "materials", "textures"};
-	for(const char* category : categories)
-	{
-		std::error_code ec;
-		std::filesystem::create_directories(root_ / category, ec);
-		if(ec)
-		{
-			std::cerr << "world_import: failed to create directory " << (root_ / category).string()
-			          << ": " << ec.message() << "\n";
-			failed_ = true;
-		}
-	}
-}
-
-std::string relative_ref(std::string_view from_dir, std::string_view target)
-{
-	if(from_dir.empty())
-		return std::string{target};
-
-	const std::string prefix = std::format("{}/", from_dir);
-	if(target.starts_with(prefix))
-		return std::string{target.substr(prefix.size())};
-
-	return std::format("../{}", target);
-}
-
-stored_asset asset_store::store(std::string_view category, std::string_view base_name, std::span<const u8> bytes)
-{
-	const u64 content_hash = hash_content(category, bytes);
-	const std::string base = sanitize_name(base_name, "asset");
-	const std::string candidate = std::format("{}/{}", category, base);
-
-	std::string rel_path;
-	for(u32 attempt = 0; attempt < 1024; attempt++)
-	{
-		rel_path = attempt == 0 ? candidate : std::format("{}_{}", candidate, attempt + 1u);
-
-		if(auto it = written_.find(rel_path); it != written_.end())
-		{
-			if(it->second == content_hash)
-				return stored_asset{rel_path};
-			continue;
-		}
-
-		break;
-	}
-
-	if(rel_path.empty() || written_.contains(rel_path))
-	{
-		std::cerr << "world_import: failed to allocate a unique path for asset " << candidate << "\n";
-		failed_ = true;
-		return {};
-	}
-
-	const std::filesystem::path full_path = root_ / rel_path;
-
-	std::ofstream out(full_path, std::ios::binary | std::ios::trunc);
-	if(!out)
-	{
-		std::cerr << "world_import: failed to open " << full_path.string() << " for writing\n";
-		failed_ = true;
-		return {};
-	}
-
-	if(!bytes.empty())
-		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-	if(!out)
-	{
-		std::cerr << "world_import: failed to write " << full_path.string() << "\n";
-		failed_ = true;
-		return {};
-	}
-
-	written_[rel_path] = content_hash;
-	stats_[std::string{category}].written++;
-	return stored_asset{rel_path};
-}
-
-u32 asset_store::count_for(std::string_view category) const
-{
-	auto it = stats_.find(std::string{category});
-	return it == stats_.end() ? 0u : it->second.written;
-}
-
-namespace
-{
 
 float ior_to_reflectivity(float ior)
 {
@@ -215,7 +68,7 @@ struct converter_context
 {
 	fastgltf::Asset& asset;
 	std::filesystem::path base_dir;
-	asset_store& store;
+	asset_baker::asset_store& store;
 
 	std::unordered_map<u64, std::string> geometry_cache;
 	std::unordered_map<u64, std::string> material_cache;
@@ -224,17 +77,188 @@ struct converter_context
 	std::vector<imported_mesh> meshes;
 };
 
-template<typename T>
-std::span<const u8> bytes_of(const T* data, size_t count)
+bool copy_file_bytes(const std::filesystem::path& path, std::vector<u8>& out, std::string& error)
 {
-	return {reinterpret_cast<const u8*>(data), count * sizeof(T)};
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	if(!in)
+	{
+		error = std::format("failed to open image file {}", path.string());
+		return false;
+	}
+
+	const auto size = in.tellg();
+	if(size < 0)
+	{
+		error = std::format("failed to stat image file {}", path.string());
+		return false;
+	}
+
+	out.resize(static_cast<size_t>(size));
+	in.seekg(0);
+	if(size > 0 && !in.read(reinterpret_cast<char*>(out.data()), size))
+	{
+		error = std::format("failed to read image file {}", path.string());
+		return false;
+	}
+
+	return true;
+}
+
+bool copy_file_slice(const std::filesystem::path& path, u64 offset, size_t length, std::vector<u8>& out, std::string& error)
+{
+	std::ifstream in(path, std::ios::binary);
+	if(!in)
+	{
+		error = std::format("failed to open buffer file {}", path.string());
+		return false;
+	}
+
+	in.seekg(static_cast<std::streamoff>(offset));
+	out.resize(length);
+	if(length > 0 && !in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(length)))
+	{
+		error = std::format("failed to read buffer slice from {}", path.string());
+		return false;
+	}
+
+	return true;
+}
+
+void copy_byte_span(std::span<const std::byte> bytes, std::vector<u8>& out)
+{
+	out.resize(bytes.size());
+	if(!bytes.empty())
+		memcpy(out.data(), bytes.data(), bytes.size());
+}
+
+bool read_image_buffer_view(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t buffer_view_index, std::vector<u8>& out, std::string& error)
+{
+	if(buffer_view_index >= asset.bufferViews.size())
+	{
+		error = "image bufferView index is out of range";
+		return false;
+	}
+
+	const auto& bv = asset.bufferViews[buffer_view_index];
+	if(bv.bufferIndex >= asset.buffers.size())
+	{
+		error = "image bufferView references an invalid buffer";
+		return false;
+	}
+
+	const auto& buffer = asset.buffers[bv.bufferIndex];
+	bool handled = false;
+
+	std::visit([&](const auto& source)
+	{
+		using T = std::decay_t<decltype(source)>;
+
+		if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
+		{
+			if(bv.byteOffset + bv.byteLength > source.bytes.size())
+			{
+				error = "image bufferView is out of bounds";
+				return;
+			}
+			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
+			out.assign(ptr, ptr + bv.byteLength);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::Vector>)
+		{
+			if(bv.byteOffset + bv.byteLength > source.bytes.size())
+			{
+				error = "image bufferView is out of bounds";
+				return;
+			}
+			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
+			out.assign(ptr, ptr + bv.byteLength);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::ByteView>)
+		{
+			if(bv.byteOffset + bv.byteLength > source.bytes.size())
+			{
+				error = "image bufferView is out of bounds";
+				return;
+			}
+			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
+			out.assign(ptr, ptr + bv.byteLength);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
+		{
+			if(!source.uri.isLocalPath())
+			{
+				error = "unsupported non-local buffer URI";
+				return;
+			}
+			handled = copy_file_slice(base_dir / source.uri.fspath(), source.fileByteOffset + bv.byteOffset, bv.byteLength, out, error);
+		}
+	}, buffer.data);
+
+	if(!handled && error.empty())
+		error = "unsupported buffer data source";
+
+	return handled;
+}
+
+bool load_image_bytes(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t image_index, std::vector<u8>& out, std::string& error)
+{
+	if(image_index >= asset.images.size())
+	{
+		error = "image index is out of range";
+		return false;
+	}
+
+	const auto& image = asset.images[image_index];
+	bool handled = false;
+
+	std::visit([&](const auto& source)
+	{
+		using T = std::decay_t<decltype(source)>;
+
+		if constexpr(std::is_same_v<T, fastgltf::sources::BufferView>)
+		{
+			handled = read_image_buffer_view(asset, base_dir, source.bufferViewIndex, out, error);
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
+		{
+			copy_byte_span(std::span{source.bytes.data(), source.bytes.size()}, out);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::Vector>)
+		{
+			copy_byte_span(std::span{source.bytes.data(), source.bytes.size()}, out);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::ByteView>)
+		{
+			copy_byte_span(source.bytes, out);
+			handled = true;
+		}
+		else if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
+		{
+			if(!source.uri.isLocalPath())
+			{
+				error = "unsupported non-local image URI";
+				return;
+			}
+			handled = copy_file_bytes(base_dir / source.uri.fspath(), out, error);
+		}
+	}, image.data);
+
+	if(!handled && error.empty())
+		error = "unsupported image data source";
+
+	return handled;
 }
 
 std::string resolve_texture(
 	converter_context& ctx,
 	size_t material_index,
 	const fastgltf::TextureInfo* info,
-	texture_kind kind)
+	asset_baker::texture_kind kind)
 {
 	if(!info)
 		return {};
@@ -260,9 +284,17 @@ std::string resolve_texture(
 	if(auto it = ctx.texture_cache.find(cache_key); it != ctx.texture_cache.end())
 		return it->second;
 
-	std::vector<u8> bytes;
+	std::vector<u8> file_bytes;
 	std::string error;
-	if(!build_texture_resource(gltf, ctx.base_dir, image_index, kind, bytes, error))
+	if(!load_image_bytes(gltf, ctx.base_dir, image_index, file_bytes, error))
+	{
+		std::cerr << "world_import: failed to read image " << image_index << ": " << error << "\n";
+		ctx.texture_cache[cache_key] = {};
+		return {};
+	}
+
+	std::vector<u8> bytes;
+	if(!asset_baker::build_texture_resource_from_image(file_bytes, kind, bytes, error))
 	{
 		std::cerr << "world_import: failed to convert image " << image_index << ": " << error << "\n";
 		ctx.texture_cache[cache_key] = {};
@@ -283,7 +315,7 @@ std::string resolve_texture(
 		else
 			material_name = std::format("material_{}", material_index);
 
-		base_name = std::format("{}_{}", material_name, texture_kind_names[std::to_underlying(kind)]);
+		base_name = std::format("{}_{}", material_name, asset_baker::texture_kind_names[std::to_underlying(kind)]);
 	}
 
 	auto stored = ctx.store.store("textures", base_name, bytes);
@@ -325,105 +357,56 @@ std::string resolve_material(converter_context& ctx, size_t material_index)
 		ctx,
 		material_index,
 		material.pbrData.baseColorTexture.has_value() ? &material.pbrData.baseColorTexture.value() : nullptr,
-		texture_kind::albedo);
+		asset_baker::texture_kind::albedo);
 	const std::string mro_path = resolve_texture(
 		ctx,
 		material_index,
 		material.pbrData.metallicRoughnessTexture.has_value() ? &material.pbrData.metallicRoughnessTexture.value() : nullptr,
-		texture_kind::mro);
+		asset_baker::texture_kind::mro);
 	const std::string normalmap_path = resolve_texture(
 		ctx,
 		material_index,
 		material.normalTexture.has_value() ? &material.normalTexture.value() : nullptr,
-		texture_kind::normalmap);
+		asset_baker::texture_kind::normalmap);
 	const std::string emissive_path = resolve_texture(
 		ctx,
 		material_index,
 		material.emissiveTexture.has_value() ? &material.emissiveTexture.value() : nullptr,
-		texture_kind::emissive);
+		asset_baker::texture_kind::emissive);
 
-	format::material_meta meta{};
-	meta.albedo[0] = material.pbrData.baseColorFactor.x();
-	meta.albedo[1] = material.pbrData.baseColorFactor.y();
-	meta.albedo[2] = material.pbrData.baseColorFactor.z();
-	meta.albedo[3] = material.pbrData.baseColorFactor.w();
-	meta.roughness = material.pbrData.roughnessFactor;
-	meta.metallic = material.pbrData.metallicFactor;
-	meta.normal = material.normalTexture.has_value() ? material.normalTexture.value().scale : 1.0f;
-	meta.reflectivity = ior_to_reflectivity(material.ior);
-	meta.alpha_cf = material.alphaCutoff;
-	meta.emissive[0] = material.emissiveFactor.x() * material.emissiveStrength;
-	meta.emissive[1] = material.emissiveFactor.y() * material.emissiveStrength;
-	meta.emissive[2] = material.emissiveFactor.z() * material.emissiveStrength;
-	meta.flags = flags;
-	meta.albedo_dep = format::invalid_dependency;
-	meta.mro_dep = format::invalid_dependency;
-	meta.normalmap_dep = format::invalid_dependency;
-	meta.emissive_dep = format::invalid_dependency;
+	const std::string albedo_dep = albedo_path.empty() ? std::string{} : asset_baker::relative_ref("materials", albedo_path);
+	const std::string mro_dep = mro_path.empty() ? std::string{} : asset_baker::relative_ref("materials", mro_path);
+	const std::string normalmap_dep = normalmap_path.empty() ? std::string{} : asset_baker::relative_ref("materials", normalmap_path);
+	const std::string emissive_dep = emissive_path.empty() ? std::string{} : asset_baker::relative_ref("materials", emissive_path);
 
-	if(material.clearcoat)
-	{
-		meta.clearcoat_factor = material.clearcoat->clearcoatFactor;
-		meta.clearcoat_roughness_factor = material.clearcoat->clearcoatRoughnessFactor;
-	}
-	else
-	{
-		meta.clearcoat_factor = 1.0f;
-		meta.clearcoat_roughness_factor = 1.0f;
-	}
-
-	std::vector<format::dependency_entry> dependencies;
-	std::vector<u8> strings;
-
-	auto add_dependency = [&](const std::string& texture_rel_path, u32 tag) -> u32
-	{
-		if(texture_rel_path.empty())
-			return format::invalid_dependency;
-
-		const std::string dep_path = relative_ref("materials", texture_rel_path);
-		if(strings.size() > UINT32_MAX || dep_path.size() > UINT32_MAX)
-			return format::invalid_dependency;
-
-		format::dependency_entry entry{};
-		entry.kind = format::ref_kind::path;
-		entry.tag = tag;
-		entry.expected_type = RESOURCE_TYPE_TEXTURE;
-		entry.flags = 0;
-		entry.path_offset = static_cast<u32>(strings.size());
-		entry.path_length = static_cast<u32>(dep_path.size());
-		append_bytes(strings, dep_path.data(), dep_path.size());
-		dependencies.push_back(entry);
-		return static_cast<u32>(dependencies.size() - 1);
-	};
-
-	meta.albedo_dep = add_dependency(albedo_path, static_cast<u32>(texture_kind::albedo));
-	meta.mro_dep = add_dependency(mro_path, static_cast<u32>(texture_kind::mro));
-	meta.normalmap_dep = add_dependency(normalmap_path, static_cast<u32>(texture_kind::normalmap));
-	meta.emissive_dep = add_dependency(emissive_path, static_cast<u32>(texture_kind::emissive));
-
-	std::vector<format::resource_section_input> sections;
-	sections.push_back({format::RESOURCE_SECTION_MATERIAL_META, 0u, bytes_of(&meta, 1)});
-
-	if(!dependencies.empty())
-	{
-		sections.push_back({
-			format::RESOURCE_SECTION_DEPENDENCIES,
-			0u,
-			bytes_of(dependencies.data(), dependencies.size())
-		});
-		sections.push_back({
-			format::RESOURCE_SECTION_STRINGS,
-			0u,
-			std::span<const u8>{strings.data(), strings.size()}
-		});
-	}
+	asset_baker::material_desc desc;
+	desc.albedo = vec4{
+		material.pbrData.baseColorFactor.x(),
+		material.pbrData.baseColorFactor.y(),
+		material.pbrData.baseColorFactor.z(),
+		material.pbrData.baseColorFactor.w()};
+	desc.roughness = material.pbrData.roughnessFactor;
+	desc.metallic = material.pbrData.metallicFactor;
+	desc.normal = material.normalTexture.has_value() ? material.normalTexture.value().scale : 1.0f;
+	desc.reflectivity = ior_to_reflectivity(material.ior);
+	desc.alpha_cutoff = material.alphaCutoff;
+	desc.emissive = vec3{
+		material.emissiveFactor.x() * material.emissiveStrength,
+		material.emissiveFactor.y() * material.emissiveStrength,
+		material.emissiveFactor.z() * material.emissiveStrength};
+	desc.flags = flags;
+	desc.clearcoat_factor = material.clearcoat ? material.clearcoat->clearcoatFactor : 1.0f;
+	desc.clearcoat_roughness_factor = material.clearcoat ? material.clearcoat->clearcoatRoughnessFactor : 1.0f;
+	desc.albedo_path = albedo_dep;
+	desc.mro_path = mro_dep;
+	desc.normalmap_path = normalmap_dep;
+	desc.emissive_path = emissive_dep;
 
 	std::vector<u8> bytes;
-	const char* error = nullptr;
-	if(!format::write_resource(RESOURCE_TYPE_MATERIAL, format::material_schema_version, sections, bytes, &error))
+	std::string error;
+	if(!asset_baker::build_material_resource(desc, bytes, error))
 	{
-		std::cerr << "world_import: failed to write material " << material_index << ": "
-		          << (error ? error : "unknown error") << "\n";
+		std::cerr << "world_import: failed to write material " << material_index << ": " << error << "\n";
 		ctx.material_cache[material_index] = {};
 		return {};
 	}
@@ -437,6 +420,103 @@ std::string resolve_material(converter_context& ctx, size_t material_index)
 	return stored.rel_path;
 }
 
+bool extract_geometry(
+	fastgltf::Asset& asset,
+	fastgltf::Primitive& prim,
+	std::vector<asset_baker::geometry_vertex>& vertices,
+	std::vector<u32>& indices,
+	asset_baker::geometry_topology& topology,
+	std::string& error)
+{
+	auto* pos_attr = prim.findAttribute("POSITION");
+	if(pos_attr == prim.attributes.end())
+	{
+		error = "primitive has no POSITION attribute";
+		return false;
+	}
+
+	if(pos_attr->accessorIndex >= asset.accessors.size())
+	{
+		error = "primitive POSITION accessor is out of range";
+		return false;
+	}
+
+	auto& pos_accessor = asset.accessors[pos_attr->accessorIndex];
+	if(pos_accessor.count == 0)
+	{
+		error = "primitive has no vertices";
+		return false;
+	}
+
+	vertices.resize(pos_accessor.count);
+	std::memset(vertices.data(), 0, vertices.size() * sizeof(asset_baker::geometry_vertex));
+
+	fastgltf::iterateAccessorWithIndex<vec3>(asset, pos_accessor, [&vertices](vec3 data, size_t idx)
+	{
+		vertices[idx].pos = data;
+	});
+
+	auto* uv_attr = prim.findAttribute("TEXCOORD_0");
+	if(uv_attr != prim.attributes.end())
+	{
+		auto& uv_accessor = asset.accessors[uv_attr->accessorIndex];
+		fastgltf::iterateAccessorWithIndex<vec2>(asset, uv_accessor, [&vertices](vec2 data, size_t idx)
+		{
+			vertices[idx].uv = data;
+		});
+	}
+
+	auto* nrm_attr = prim.findAttribute("NORMAL");
+	if(nrm_attr != prim.attributes.end())
+	{
+		auto& nrm_accessor = asset.accessors[nrm_attr->accessorIndex];
+		fastgltf::iterateAccessorWithIndex<vec3>(asset, nrm_accessor, [&vertices](vec3 data, size_t idx)
+		{
+			vertices[idx].nrm = data;
+		});
+	}
+
+	auto* tan_attr = prim.findAttribute("TANGENT");
+	if(tan_attr != prim.attributes.end())
+	{
+		auto& tan_accessor = asset.accessors[tan_attr->accessorIndex];
+		fastgltf::iterateAccessorWithIndex<vec4>(asset, tan_accessor, [&vertices](vec4 data, size_t idx)
+		{
+			vertices[idx].tan = data;
+		});
+	}
+
+	if(prim.indicesAccessor.has_value())
+	{
+		if(prim.indicesAccessor.value() >= asset.accessors.size())
+		{
+			error = "primitive index accessor is out of range";
+			return false;
+		}
+		auto& ind_accessor = asset.accessors[prim.indicesAccessor.value()];
+		indices.resize(ind_accessor.count);
+		fastgltf::copyFromAccessor<u32>(asset, ind_accessor, indices.data());
+	}
+
+	switch(prim.type)
+	{
+	case fastgltf::PrimitiveType::Triangles:
+		topology = asset_baker::geometry_topology::triangles;
+		break;
+	case fastgltf::PrimitiveType::TriangleStrip:
+		topology = asset_baker::geometry_topology::triangle_strip;
+		break;
+	case fastgltf::PrimitiveType::TriangleFan:
+		topology = asset_baker::geometry_topology::triangle_fan;
+		break;
+	default:
+		error = "unsupported primitive topology (only triangle lists/strips/fans are supported)";
+		return false;
+	}
+
+	return true;
+}
+
 std::string resolve_geometry(converter_context& ctx, size_t mesh_index, size_t prim_index, std::string_view base_name)
 {
 	const u64 cache_key = (static_cast<u64>(mesh_index) << 32) | static_cast<u64>(prim_index);
@@ -446,9 +526,27 @@ std::string resolve_geometry(converter_context& ctx, size_t mesh_index, size_t p
 
 	auto& prim = ctx.asset.meshes[mesh_index].primitives[prim_index];
 
-	std::vector<u8> bytes;
+	std::vector<asset_baker::geometry_vertex> vertices;
+	std::vector<u32> indices;
+	asset_baker::geometry_topology topology = asset_baker::geometry_topology::triangles;
 	std::string error;
-	if(!build_geometry_resource(ctx.asset, prim, bytes, error))
+	if(!extract_geometry(ctx.asset, prim, vertices, indices, topology, error))
+	{
+		std::cerr << "world_import: skipped mesh " << mesh_index << " primitive " << prim_index
+		          << ": " << error << "\n";
+		ctx.geometry_cache[cache_key] = {};
+		return {};
+	}
+
+	const asset_baker::geometry_input input
+	{
+		.vertices = std::span<const asset_baker::geometry_vertex>{vertices.data(), vertices.size()},
+		.indices = std::span<const u32>{indices.data(), indices.size()},
+		.topology = topology
+	};
+
+	std::vector<u8> bytes;
+	if(!asset_baker::build_geometry_resource(input, bytes, error))
 	{
 		std::cerr << "world_import: skipped mesh " << mesh_index << " primitive " << prim_index
 		          << ": " << error << "\n";
@@ -522,31 +620,6 @@ void process_node(converter_context& ctx, size_t node_index, const mat4& parent_
 	for(size_t child : node.children)
 		process_node(ctx, child, world);
 }
-
-struct manifest_strings
-{
-	std::vector<u8> bytes;
-	std::unordered_map<std::string, world_path_ref> cache;
-
-	world_path_ref add(std::string_view value)
-	{
-		if(value.empty())
-			return {};
-
-		std::string key{value};
-		if(auto it = cache.find(key); it != cache.end())
-			return it->second;
-
-		const world_path_ref ref
-		{
-			static_cast<u32>(bytes.size()),
-			static_cast<u32>(value.size())
-		};
-		append_bytes(bytes, value.data(), value.size());
-		cache.emplace(std::move(key), ref);
-		return ref;
-	}
-};
 
 void print_usage(const char* program)
 {
@@ -634,7 +707,7 @@ int main(int argc, char** argv)
 	if(asset.defaultScene.has_value() && asset.defaultScene.value() < asset.scenes.size())
 		default_scene = asset.defaultScene.value();
 
-	asset_store store(output_dir);
+	asset_baker::asset_store store(output_dir);
 	if(store.failed())
 		return 1;
 
@@ -651,57 +724,29 @@ int main(int argc, char** argv)
 	if(store.failed())
 		return 1;
 
-	manifest_strings strings;
-	std::vector<world_staticmesh_entry> meshes;
-	meshes.reserve(ctx.meshes.size());
+	asset_baker::manifest_data manifest;
+	manifest.meshes.reserve(ctx.meshes.size());
 
 	for(const auto& mesh : ctx.meshes)
 	{
-		meshes.push_back
+		manifest.meshes.push_back
 		({
-			.geometry = strings.add(mesh.geometry_path),
-			.material = strings.add(mesh.material_path),
+			.geometry = mesh.geometry_path,
+			.material = mesh.material_path,
 			.transform = mesh.transform
 		});
 	}
 
-	if(strings.bytes.size() > UINT32_MAX)
+	std::string manifest_error;
+	if(!asset_baker::write_world_manifest(output_dir / "world.manifest", manifest, manifest_error))
 	{
-		std::cerr << "world_import: manifest string table is too large\n";
-		return 1;
-	}
-
-	world_manifest_header header{};
-	header.magic = world_manifest_magic;
-	header.version = world_manifest_version;
-	header.mesh_count = static_cast<u32>(meshes.size());
-	header.phys_count = 0;
-	header.entity_count = 0;
-	header.string_table_size = static_cast<u32>(strings.bytes.size());
-
-	const std::filesystem::path manifest_path = output_dir / "world.manifest";
-	std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-	if(!out)
-	{
-		std::cerr << "world_import: failed to open " << manifest_path.string() << " for writing\n";
-		return 1;
-	}
-
-	out.write(reinterpret_cast<const char*>(&header), sizeof(world_manifest_header));
-	if(!strings.bytes.empty())
-		out.write(reinterpret_cast<const char*>(strings.bytes.data()), static_cast<std::streamsize>(strings.bytes.size()));
-	if(!meshes.empty())
-		out.write(reinterpret_cast<const char*>(meshes.data()), static_cast<std::streamsize>(meshes.size() * sizeof(world_staticmesh_entry)));
-
-	if(!out)
-	{
-		std::cerr << "world_import: failed to write " << manifest_path.string() << "\n";
+		std::cerr << "world_import: " << manifest_error << "\n";
 		return 1;
 	}
 
 	std::cout << std::format(
 		"world_import: meshes={} geometry={} materials={} textures={}\n",
-		meshes.size(),
+		manifest.meshes.size(),
 		store.count_for("geometry"),
 		store.count_for("materials"),
 		store.count_for("textures"));

@@ -1,3 +1,4 @@
+#include <penumbra/asset_baker/texture.hpp>
 #include <penumbra/types.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
@@ -7,7 +8,6 @@
 #include <penumbra/math/vector.hpp>
 #include <penumbra/math/utility.hpp>
 
-#define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
 #include <ispc_texcomp.h>
@@ -26,18 +26,6 @@ namespace fs = std::filesystem;
 
 namespace penumbra
 {
-	constexpr u32 get_mip_levels(u32 w, u32 h)
-	{
-		u32 result = 1;
-		while(w > 4 || h > 4)
-		{
-			result++;
-			w /= 2;
-			h /= 2;
-		}
-		return result;
-	}
-
 	constexpr float PI = 3.14159265358979323846f;
 
 	vec3 cubemap_face_dir(int face, float u, float v)
@@ -99,63 +87,6 @@ namespace penumbra
 		vec3 tangentY = vec3::cross(normal, tangentX);
 
 		return vec3::normalize(tangentX * h.x + tangentY * h.y + normal * h.z);
-	}
-
-	void write_texture_asset(
-		const std::string& filepath,
-		GPUFormat format,
-		format::texture_dimension dimension,
-		u32 width,
-		u32 height,
-		u32 depth,
-		u32 mip_count,
-		u32 layer_count,
-		const std::vector<u8>& encoded_data,
-		const std::vector<format::texture_subresource>& subres_desc)
-	{
-		const format::texture_format wire_format = texture_format_from_gpu(format);
-		if(wire_format == format::texture_format::undefined)
-		{
-			std::cerr << "Unsupported texture format for " << filepath << std::endl;
-			return;
-		}
-
-		format::texture_meta meta{};
-		meta.dimension = static_cast<u32>(dimension);
-		meta.format = static_cast<u32>(wire_format);
-		meta.width = width;
-		meta.height = height;
-		meta.depth = depth;
-		meta.mip_count = mip_count;
-		meta.layer_count = layer_count;
-		meta.subresource_count = static_cast<u32>(subres_desc.size());
-
-		const format::resource_section_input sections[] =
-		{
-			{format::RESOURCE_SECTION_TEXTURE_META, 0u, std::span<const u8>{reinterpret_cast<const u8*>(&meta), sizeof(meta)}},
-			{format::RESOURCE_SECTION_TEXTURE_SUBRESOURCES, 0u, std::span<const u8>{reinterpret_cast<const u8*>(subres_desc.data()), subres_desc.size() * sizeof(format::texture_subresource)}},
-			{format::RESOURCE_SECTION_TEXTURE_DATA, 0u, std::span<const u8>{encoded_data.data(), encoded_data.size()}}
-		};
-
-		std::vector<u8> bytes;
-		const char* error = nullptr;
-		if(!format::write_resource(RESOURCE_TYPE_TEXTURE, format::texture_schema_version, sections, bytes, &error))
-		{
-			std::cerr << "Failed to write texture asset " << filepath << ": "
-			          << (error ? error : "unknown error") << std::endl;
-			return;
-		}
-
-		std::ofstream out(filepath, std::ios::binary);
-		if(!out)
-		{
-			std::cerr << "Failed to open " << filepath << " for writing" << std::endl;
-			return;
-		}
-
-		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-		if(!out)
-			std::cerr << "Failed to write " << filepath << std::endl;
 	}
 
 	static u16 float_to_half(float value) 
@@ -230,11 +161,39 @@ int main(int argc, char* argv[])
 	bc6h_enc_settings bc6h;
 	GetProfile_bc6h_fast(&bc6h);
 
+	auto write_texture = [&](const std::string& filepath,
+	                         format::texture_dimension dimension,
+	                         u32 width,
+	                         u32 height,
+	                         u32 depth,
+	                         u32 mip_count,
+	                         u32 layer_count,
+	                         const std::vector<u8>& encoded_data,
+	                         const std::vector<format::texture_subresource>& subres_desc)
+	{
+		const asset_baker::texture_data_desc desc
+		{
+			.format = dst_fmt,
+			.dimension = dimension,
+			.width = width,
+			.height = height,
+			.depth = depth,
+			.mip_count = mip_count,
+			.layer_count = layer_count,
+			.data = encoded_data,
+			.subresources = subres_desc
+		};
+
+		std::string error;
+		if(!asset_baker::write_texture_asset(filepath, desc, error))
+			std::cerr << "Failed to write texture asset " << filepath << ": " << error << std::endl;
+	};
+
 	// ==========================================
 	// 1. Env Map (Skybox Cubemap) - hdriname_env
 	// ==========================================
 	u32 env_res = 512;
-	u32 env_mips = get_mip_levels(env_res, env_res);
+	u32 env_mips = asset_baker::texture_mip_levels(env_res, env_res);
 	std::cout << "Generating Env Map (" << env_res << "x" << env_res << ", mips=" << env_mips << ")..." << std::endl;
 
 	std::vector<format::texture_subresource> env_subres;
@@ -289,7 +248,7 @@ int main(int argc, char* argv[])
 	}
 
 	std::string env_out = prefix + "_env";
-	write_texture_asset(env_out, dst_fmt, format::texture_dimension::cube, env_res, env_res, 1u, env_mips, 6u, env_pixels_all, env_subres);
+	write_texture(env_out, format::texture_dimension::cube, env_res, env_res, 1u, env_mips, 6u, env_pixels_all, env_subres);
 	std::cout << "Wrote " << env_out << std::endl;
 
 	// ==========================================
@@ -373,14 +332,14 @@ int main(int argc, char* argv[])
 	}
 
 	std::string irr_out = prefix + "_irr";
-	write_texture_asset(irr_out, dst_fmt, format::texture_dimension::cube, irr_res, irr_res, 1u, 1u, 6u, irr_pixels_all, irr_subres);
+	write_texture(irr_out, format::texture_dimension::cube, irr_res, irr_res, 1u, 1u, 6u, irr_pixels_all, irr_subres);
 	std::cout << "Wrote " << irr_out << std::endl;
 
 	// ==========================================
 	// 3. Specular Prefiltered Cubemap - hdriname_spec
 	// ==========================================
 	u32 spec_res = 128;
-	u32 spec_mips = get_mip_levels(spec_res, spec_res);
+	u32 spec_mips = asset_baker::texture_mip_levels(spec_res, spec_res);
 	std::cout << "Generating Specular Prefiltered Map (" << spec_res << "x" << spec_res << ", mips=" << spec_mips << ")..." << std::endl;
 
 	std::vector<format::texture_subresource> spec_subres;
@@ -464,7 +423,7 @@ int main(int argc, char* argv[])
 	}
 
 	std::string spec_out = prefix + "_spec";
-	write_texture_asset(spec_out, dst_fmt, format::texture_dimension::cube, spec_res, spec_res, 1u, spec_mips, 6u, spec_pixels_all, spec_subres);
+	write_texture(spec_out, format::texture_dimension::cube, spec_res, spec_res, 1u, spec_mips, 6u, spec_pixels_all, spec_subres);
 	std::cout << "Wrote " << spec_out << std::endl;
 
 	stbi_image_free(hdr_data);

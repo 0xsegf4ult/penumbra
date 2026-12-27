@@ -24,6 +24,7 @@ endif()
 add_subdirectory("packer")
 
 if(PENUMBRA_BUILD_TOOLS)
+	add_subdirectory("asset_baker")
 	add_subdirectory("ibl_converter")
 	add_subdirectory("world_import")
 endif()

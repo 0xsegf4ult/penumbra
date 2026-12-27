@@ -1,9 +1,9 @@
-#include "world_import.hpp"
+#include <penumbra/asset_baker/texture.hpp>
 
-#include <penumbra/gpu.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/math/utility.hpp>
 #include <penumbra/format/texture.hpp>
+#include <penumbra/gpu.hpp>
+#include <penumbra/math/utility.hpp>
+#include <penumbra/math/vector.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
@@ -17,36 +17,22 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <span>
 #include <string>
-#include <type_traits>
-#include <variant>
+#include <utility>
 #include <vector>
 
 using std::memcpy;
 
-namespace penumbra::world_import
+namespace penumbra::asset_baker
 {
 
 namespace
 {
-
-constexpr u32 get_mip_levels(u32 w, u32 h)
-{
-	u32 result = 1;
-
-	while(w > 4 || h > 4)
-	{
-		result++;
-		w /= 2;
-		h /= 2;
-	}
-
-	return result;
-}
 
 constexpr GPUFormat src_format_from_kind[] =
 {
@@ -103,183 +89,6 @@ template<typename T>
 std::span<const u8> bytes_of(const T* data, size_t count)
 {
 	return {reinterpret_cast<const u8*>(data), count * sizeof(T)};
-}
-
-bool copy_file_bytes(const std::filesystem::path& path, std::vector<u8>& out, std::string& error)
-{
-	std::ifstream in(path, std::ios::binary | std::ios::ate);
-	if(!in)
-	{
-		error = std::format("failed to open image file {}", path.string());
-		return false;
-	}
-
-	const auto size = in.tellg();
-	if(size < 0)
-	{
-		error = std::format("failed to stat image file {}", path.string());
-		return false;
-	}
-
-	out.resize(static_cast<size_t>(size));
-	in.seekg(0);
-	if(size > 0 && !in.read(reinterpret_cast<char*>(out.data()), size))
-	{
-		error = std::format("failed to read image file {}", path.string());
-		return false;
-	}
-
-	return true;
-}
-
-bool copy_file_slice(const std::filesystem::path& path, u64 offset, size_t length, std::vector<u8>& out, std::string& error)
-{
-	std::ifstream in(path, std::ios::binary);
-	if(!in)
-	{
-		error = std::format("failed to open buffer file {}", path.string());
-		return false;
-	}
-
-	in.seekg(static_cast<std::streamoff>(offset));
-	out.resize(length);
-	if(length > 0 && !in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(length)))
-	{
-		error = std::format("failed to read buffer slice from {}", path.string());
-		return false;
-	}
-
-	return true;
-}
-
-void copy_byte_span(std::span<const std::byte> bytes, std::vector<u8>& out)
-{
-	out.resize(bytes.size());
-	if(!bytes.empty())
-		memcpy(out.data(), bytes.data(), bytes.size());
-}
-
-bool read_image_buffer_view(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t buffer_view_index, std::vector<u8>& out, std::string& error)
-{
-	if(buffer_view_index >= asset.bufferViews.size())
-	{
-		error = "image bufferView index is out of range";
-		return false;
-	}
-
-	const auto& bv = asset.bufferViews[buffer_view_index];
-	if(bv.bufferIndex >= asset.buffers.size())
-	{
-		error = "image bufferView references an invalid buffer";
-		return false;
-	}
-
-	const auto& buffer = asset.buffers[bv.bufferIndex];
-	bool handled = false;
-
-	std::visit([&](const auto& source)
-	{
-		using T = std::decay_t<decltype(source)>;
-
-		if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
-		{
-			if(bv.byteOffset + bv.byteLength > source.bytes.size())
-			{
-				error = "image bufferView is out of bounds";
-				return;
-			}
-			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
-			out.assign(ptr, ptr + bv.byteLength);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::Vector>)
-		{
-			if(bv.byteOffset + bv.byteLength > source.bytes.size())
-			{
-				error = "image bufferView is out of bounds";
-				return;
-			}
-			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
-			out.assign(ptr, ptr + bv.byteLength);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::ByteView>)
-		{
-			if(bv.byteOffset + bv.byteLength > source.bytes.size())
-			{
-				error = "image bufferView is out of bounds";
-				return;
-			}
-			const auto* ptr = reinterpret_cast<const u8*>(source.bytes.data()) + bv.byteOffset;
-			out.assign(ptr, ptr + bv.byteLength);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
-		{
-			if(!source.uri.isLocalPath())
-			{
-				error = "unsupported non-local buffer URI";
-				return;
-			}
-			handled = copy_file_slice(base_dir / source.uri.fspath(), source.fileByteOffset + bv.byteOffset, bv.byteLength, out, error);
-		}
-	}, buffer.data);
-
-	if(!handled && error.empty())
-		error = "unsupported buffer data source";
-
-	return handled;
-}
-
-bool load_image_bytes(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t image_index, std::vector<u8>& out, std::string& error)
-{
-	if(image_index >= asset.images.size())
-	{
-		error = "image index is out of range";
-		return false;
-	}
-
-	const auto& image = asset.images[image_index];
-	bool handled = false;
-
-	std::visit([&](const auto& source)
-	{
-		using T = std::decay_t<decltype(source)>;
-
-		if constexpr(std::is_same_v<T, fastgltf::sources::BufferView>)
-		{
-			handled = read_image_buffer_view(asset, base_dir, source.bufferViewIndex, out, error);
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::Array>)
-		{
-			copy_byte_span(std::span{source.bytes.data(), source.bytes.size()}, out);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::Vector>)
-		{
-			copy_byte_span(std::span{source.bytes.data(), source.bytes.size()}, out);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::ByteView>)
-		{
-			copy_byte_span(source.bytes, out);
-			handled = true;
-		}
-		else if constexpr(std::is_same_v<T, fastgltf::sources::URI>)
-		{
-			if(!source.uri.isLocalPath())
-			{
-				error = "unsupported non-local image URI";
-				return;
-			}
-			handled = copy_file_bytes(base_dir / source.uri.fspath(), out, error);
-		}
-	}, image.data);
-
-	if(!handled && error.empty())
-		error = "unsupported image data source";
-
-	return handled;
 }
 
 struct InputRGBA8Unorm
@@ -412,11 +221,17 @@ void mipgen(std::vector<u8>& pixels, const std::vector<subres_info>& subres)
 
 }
 
-bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t image_index, texture_kind kind, std::vector<u8>& out, std::string& error)
+bool build_texture_resource_from_image(
+	std::span<const u8> file_bytes,
+	texture_kind kind,
+	std::vector<u8>& out,
+	std::string& error)
 {
-	std::vector<u8> file_bytes;
-	if(!load_image_bytes(asset, base_dir, image_index, file_bytes, error))
+	if(file_bytes.empty() || file_bytes.size() > INT32_MAX)
+	{
+		error = "invalid image data size";
 		return false;
+	}
 
 	int w = 0;
 	int h = 0;
@@ -437,17 +252,63 @@ bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem:
 		return false;
 	}
 
+	const std::span<const u8> pixels{
+		reinterpret_cast<const u8*>(decoded),
+		static_cast<size_t>(w) * static_cast<size_t>(h) * 4u
+	};
+
+	const bool ok = build_texture_resource_from_pixels(
+		static_cast<u32>(w),
+		static_cast<u32>(h),
+		pixels,
+		static_cast<u32>(original_channels),
+		kind,
+		out,
+		error);
+
+	stbi_image_free(decoded);
+	return ok;
+}
+
+bool build_texture_resource_from_pixels(
+	u32 width,
+	u32 height,
+	std::span<const u8> rgba8_pixels,
+	u32 original_channels,
+	texture_kind kind,
+	std::vector<u8>& out,
+	std::string& error)
+{
+	if(width == 0 || height == 0)
+	{
+		error = "texture dimensions must be non-zero";
+		return false;
+	}
+
+	const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+	if(pixel_count / width != height || rgba8_pixels.size() != pixel_count * 4u)
+	{
+		error = "pixel buffer size does not match texture dimensions";
+		return false;
+	}
+
 	const u32 kind_index = std::to_underlying(kind);
+	if(kind_index >= std::size(src_format_from_kind))
+	{
+		error = "unsupported texture kind";
+		return false;
+	}
+
 	const GPUFormat src_fmt = src_format_from_kind[kind_index];
 	const GPUFormat dst_fmt = dst_format_from_kind[kind_index];
 	const u32 bpp = (kind == texture_kind::normalmap) ? 2u : 4u;
 
-	const u32 num_mips = get_mip_levels(static_cast<u32>(w), static_cast<u32>(h));
+	const u32 num_mips = texture_mip_levels(width, height);
 	std::vector<subres_info> src_subres(num_mips);
 	std::vector<subres_info> dst_subres(num_mips);
 
-	u32 sw = static_cast<u32>(w);
-	u32 sh = static_cast<u32>(h);
+	u32 sw = width;
+	u32 sh = height;
 	u32 src_acc = 0;
 	u32 dst_acc = 0;
 
@@ -472,12 +333,12 @@ bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem:
 	std::vector<u8> src_pixels(src_acc, 0);
 	const ImageChannel* channel_map = type_remaps[kind_index];
 
-	for(int y = 0; y < h; y++)
+	for(u32 y = 0; y < height; y++)
 	{
-		for(int x = 0; x < w; x++)
+		for(u32 x = 0; x < width; x++)
 		{
-			const u8* src = decoded + (static_cast<size_t>(y) * w + x) * 4;
-			u8* dst = src_pixels.data() + (static_cast<size_t>(y) * w + x) * bpp;
+			const u8* src = rgba8_pixels.data() + (static_cast<size_t>(y) * width + x) * 4;
+			u8* dst = src_pixels.data() + (static_cast<size_t>(y) * width + x) * bpp;
 			u32 out_channel = 0;
 
 			for(u32 c = 0; c < 4; c++)
@@ -490,8 +351,6 @@ bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem:
 			}
 		}
 	}
-
-	stbi_image_free(decoded);
 
 	switch(kind)
 	{
@@ -572,23 +431,6 @@ bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem:
 		}
 	}
 
-	const format::texture_format wire_format = texture_format_from_gpu(dst_fmt);
-	if(wire_format == format::texture_format::undefined)
-	{
-		error = "unsupported destination texture format";
-		return false;
-	}
-
-	format::texture_meta meta{};
-	meta.dimension = static_cast<u32>(format::texture_dimension::d2);
-	meta.format = static_cast<u32>(wire_format);
-	meta.width = static_cast<u32>(w);
-	meta.height = static_cast<u32>(h);
-	meta.depth = 1u;
-	meta.mip_count = num_mips;
-	meta.layer_count = 1u;
-	meta.subresource_count = num_mips;
-
 	std::vector<format::texture_subresource> subres_table(num_mips);
 	for(u32 i = 0; i < num_mips; i++)
 	{
@@ -605,17 +447,89 @@ bool build_texture_resource(const fastgltf::Asset& asset, const std::filesystem:
 		};
 	}
 
+	const texture_data_desc desc
+	{
+		.format = dst_fmt,
+		.dimension = format::texture_dimension::d2,
+		.width = width,
+		.height = height,
+		.depth = 1u,
+		.mip_count = num_mips,
+		.layer_count = 1u,
+		.data = encoded,
+		.subresources = subres_table
+	};
+
+	return build_texture_resource(desc, out, error);
+}
+
+bool build_texture_resource(const texture_data_desc& desc, std::vector<u8>& out, std::string& error)
+{
+	const format::texture_format wire_format = texture_format_from_gpu(desc.format);
+	if(wire_format == format::texture_format::undefined)
+	{
+		error = "unsupported destination texture format";
+		return false;
+	}
+
+	if(desc.subresources.empty())
+	{
+		error = "texture has no subresources";
+		return false;
+	}
+
+	if(desc.subresources.size() > UINT32_MAX)
+	{
+		error = "texture has too many subresources";
+		return false;
+	}
+
+	format::texture_meta meta{};
+	meta.dimension = static_cast<u32>(desc.dimension);
+	meta.format = static_cast<u32>(wire_format);
+	meta.width = desc.width;
+	meta.height = desc.height;
+	meta.depth = desc.depth;
+	meta.mip_count = desc.mip_count;
+	meta.layer_count = desc.layer_count;
+	meta.subresource_count = static_cast<u32>(desc.subresources.size());
+
 	const format::resource_section_input sections[] =
 	{
 		{format::RESOURCE_SECTION_TEXTURE_META, 0u, bytes_of(&meta, 1)},
-		{format::RESOURCE_SECTION_TEXTURE_SUBRESOURCES, 0u, bytes_of(subres_table.data(), subres_table.size())},
-		{format::RESOURCE_SECTION_TEXTURE_DATA, 0u, {encoded.data(), encoded.size()}}
+		{format::RESOURCE_SECTION_TEXTURE_SUBRESOURCES, 0u, bytes_of(desc.subresources.data(), desc.subresources.size())},
+		{format::RESOURCE_SECTION_TEXTURE_DATA, 0u, desc.data}
 	};
 
 	const char* write_error = nullptr;
 	if(!format::write_resource(RESOURCE_TYPE_TEXTURE, format::texture_schema_version, sections, out, &write_error))
 	{
 		error = write_error ? write_error : "failed to write texture resource";
+		return false;
+	}
+
+	return true;
+}
+
+bool write_texture_asset(const std::filesystem::path& path, const texture_data_desc& desc, std::string& error)
+{
+	std::vector<u8> bytes;
+	if(!build_texture_resource(desc, bytes, error))
+		return false;
+
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if(!out)
+	{
+		error = std::format("failed to open {} for writing", path.string());
+		return false;
+	}
+
+	if(!bytes.empty())
+		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+
+	if(!out)
+	{
+		error = std::format("failed to write {}", path.string());
 		return false;
 	}
 

@@ -1,13 +1,12 @@
-#include "world_import.hpp"
+#include <penumbra/asset_baker/geometry.hpp>
 
-#include <penumbra/math/vector.hpp>
 #include <penumbra/format/geometry.hpp>
+#include <penumbra/math/vector.hpp>
 #include <penumbra/renderer_geometry.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
 #include <penumbra/types.hpp>
 
-#include <fastgltf/tools.hpp>
 #include <meshoptimizer.h>
 
 #include <algorithm>
@@ -21,30 +20,11 @@
 
 using std::memcpy;
 
-template<>
-struct fastgltf::ElementTraits<penumbra::vec2> : fastgltf::ElementTraitsBase<penumbra::vec2, fastgltf::AccessorType::Vec2, float> {};
-
-template<>
-struct fastgltf::ElementTraits<penumbra::vec3> : fastgltf::ElementTraitsBase<penumbra::vec3, fastgltf::AccessorType::Vec3, float> {};
-
-template<>
-struct fastgltf::ElementTraits<penumbra::vec4> : fastgltf::ElementTraitsBase<penumbra::vec4, fastgltf::AccessorType::Vec4, float> {};
-
-namespace penumbra::world_import
+namespace penumbra::asset_baker
 {
 
 namespace
 {
-
-struct geometry_full_vertex
-{
-	vec3 pos;
-	vec3 nrm;
-	vec4 tan;
-	vec2 uv;
-	uvec4 joints;
-	vec4 weights;
-};
 
 struct geometry_full_lod
 {
@@ -122,31 +102,31 @@ u32 encode_tangent(const vec3& normal, const vec3& tangent, bool flip)
 	return fbits;
 }
 
-std::vector<geometry_full_vertex> geometry_prepare(std::vector<geometry_full_vertex>& vertices, std::vector<u32>& indices)
+std::vector<geometry_vertex> geometry_prepare(std::vector<geometry_vertex>& vertices, std::vector<u32>& indices)
 {
-	std::vector<geometry_full_vertex> remap_vertices;
+	std::vector<geometry_vertex> remap_vertices;
 	std::vector<u32> remap_table(indices.size());
-	size_t vertex_count = meshopt_generateVertexRemap(remap_table.data(), indices.data(), indices.size(), vertices.data(), vertices.size(), sizeof(geometry_full_vertex));
+	size_t vertex_count = meshopt_generateVertexRemap(remap_table.data(), indices.data(), indices.size(), vertices.data(), vertices.size(), sizeof(geometry_vertex));
 
 	meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap_table.data());
 	remap_vertices.resize(vertex_count);
-	meshopt_remapVertexBuffer(remap_vertices.data(), vertices.data(), vertices.size(), sizeof(geometry_full_vertex), remap_table.data());
+	meshopt_remapVertexBuffer(remap_vertices.data(), vertices.data(), vertices.size(), sizeof(geometry_vertex), remap_table.data());
 
 	meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), remap_vertices.size());
-	meshopt_optimizeOverdraw(indices.data(), indices.data(), indices.size(), &remap_vertices[0].pos.x, remap_vertices.size(), sizeof(geometry_full_vertex), 1.01f);
-	meshopt_optimizeVertexFetch(remap_vertices.data(), indices.data(), indices.size(), remap_vertices.data(), remap_vertices.size(), sizeof(geometry_full_vertex));
+	meshopt_optimizeOverdraw(indices.data(), indices.data(), indices.size(), &remap_vertices[0].pos.x, remap_vertices.size(), sizeof(geometry_vertex), 1.01f);
+	meshopt_optimizeVertexFetch(remap_vertices.data(), indices.data(), indices.size(), remap_vertices.data(), remap_vertices.size(), sizeof(geometry_vertex));
 
 	return remap_vertices;
 }
 
-bool convert_indices(fastgltf::PrimitiveType type, std::vector<u32> raw, std::vector<u32>& out, std::string& error)
+bool convert_indices(geometry_topology type, std::span<const u32> raw, std::vector<u32>& out, std::string& error)
 {
 	switch(type)
 	{
-	case fastgltf::PrimitiveType::Triangles:
-		out = std::move(raw);
+	case geometry_topology::triangles:
+		out.assign(raw.begin(), raw.end());
 		return true;
-	case fastgltf::PrimitiveType::TriangleStrip:
+	case geometry_topology::triangle_strip:
 		for(size_t i = 0; i + 2 < raw.size(); i++)
 		{
 			if((i % 2) == 0)
@@ -155,7 +135,7 @@ bool convert_indices(fastgltf::PrimitiveType type, std::vector<u32> raw, std::ve
 				out.insert(out.end(), {raw[i + 1], raw[i], raw[i + 2]});
 		}
 		return true;
-	case fastgltf::PrimitiveType::TriangleFan:
+	case geometry_topology::triangle_fan:
 		for(size_t i = 1; i + 1 < raw.size(); i++)
 			out.insert(out.end(), {raw[0], raw[i], raw[i + 1]});
 		return true;
@@ -173,81 +153,38 @@ std::span<const u8> bytes_of(const T* data, size_t count)
 
 }
 
-bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, std::vector<u8>& out, std::string& error)
+bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, std::string& error)
 {
-	auto* pos_attr = prim.findAttribute("POSITION");
-	if(pos_attr == prim.attributes.end())
-	{
-		error = "primitive has no POSITION attribute";
-		return false;
-	}
-
-	if(pos_attr->accessorIndex >= asset.accessors.size())
-	{
-		error = "primitive POSITION accessor is out of range";
-		return false;
-	}
-
-	auto& pos_accessor = asset.accessors[pos_attr->accessorIndex];
-	if(pos_accessor.count == 0)
+	if(input.vertices.empty())
 	{
 		error = "primitive has no vertices";
 		return false;
 	}
 
-	std::vector<geometry_full_vertex> vertices(pos_accessor.count);
-	std::memset(vertices.data(), 0, vertices.size() * sizeof(geometry_full_vertex));
-
-	fastgltf::iterateAccessorWithIndex<vec3>(asset, pos_accessor, [&vertices](vec3 data, size_t idx)
-	{
-		vertices[idx].pos = data;
-	});
-
-	auto* uv_attr = prim.findAttribute("TEXCOORD_0");
-	if(uv_attr != prim.attributes.end())
-	{
-		auto& uv_accessor = asset.accessors[uv_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec2>(asset, uv_accessor, [&vertices](vec2 data, size_t idx)
-		{
-			vertices[idx].uv = data;
-		});
-	}
-
-	auto* nrm_attr = prim.findAttribute("NORMAL");
-	if(nrm_attr != prim.attributes.end())
-	{
-		auto& nrm_accessor = asset.accessors[nrm_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec3>(asset, nrm_accessor, [&vertices](vec3 data, size_t idx)
-		{
-			vertices[idx].nrm = data;
-		});
-	}
-
-	auto* tan_attr = prim.findAttribute("TANGENT");
-	if(tan_attr != prim.attributes.end())
-	{
-		auto& tan_accessor = asset.accessors[tan_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec4>(asset, tan_accessor, [&vertices](vec4 data, size_t idx)
-		{
-			vertices[idx].tan = data;
-		});
-	}
+	std::vector<geometry_vertex> vertices(input.vertices.begin(), input.vertices.end());
 
 	std::vector<u32> raw_indices;
-	if(prim.indicesAccessor.has_value())
-	{
-		auto& ind_accessor = asset.accessors[prim.indicesAccessor.value()];
-		raw_indices.resize(ind_accessor.count);
-		fastgltf::copyFromAccessor<u32>(asset, ind_accessor, raw_indices.data());
-	}
-	else
+	if(input.indices.empty())
 	{
 		raw_indices.resize(vertices.size());
 		std::iota(raw_indices.begin(), raw_indices.end(), 0u);
 	}
+	else
+	{
+		raw_indices.assign(input.indices.begin(), input.indices.end());
+	}
+
+	for(u32 index : raw_indices)
+	{
+		if(index >= vertices.size())
+		{
+			error = "primitive index is out of range";
+			return false;
+		}
+	}
 
 	std::vector<u32> indices;
-	if(!convert_indices(prim.type, std::move(raw_indices), indices, error))
+	if(!convert_indices(input.topology, raw_indices, indices, error))
 		return false;
 
 	if(indices.empty())
@@ -262,7 +199,7 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 	lods[0] = {0, static_cast<u32>(remap_vertices.size()), 0u, static_cast<u32>(indices.size())};
 	u32 num_lods = 1;
 
-	std::vector<geometry_full_vertex> tmplod_vtx(lods[0].vertex_count);
+	std::vector<geometry_vertex> tmplod_vtx(lods[0].vertex_count);
 	std::vector<u32> tmplod(lods[0].index_count);
 
 	s32 voffset = lods[0].vertex_count;
@@ -287,9 +224,9 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 			lods[l - 1].index_count,
 			&remap_vertices[lods[l - 1].vertex_offset].pos.x,
 			lods[l - 1].vertex_count,
-			sizeof(geometry_full_vertex),
+			sizeof(geometry_vertex),
 			&remap_vertices[lods[l - 1].vertex_offset].nrm.x,
-			sizeof(geometry_full_vertex),
+			sizeof(geometry_vertex),
 			vweights,
 			3,
 			nullptr,
@@ -310,7 +247,7 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 			lod_size,
 			&remap_vertices[lods[l - 1].vertex_offset].pos.x,
 			lods[l - 1].vertex_count,
-			sizeof(geometry_full_vertex));
+			sizeof(geometry_vertex));
 		lods[l] = {voffset, vtx_size, offset, lod_size};
 		voffset += vtx_size;
 		offset += lod_size;
@@ -343,7 +280,7 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 			lods[l].index_count,
 			&remap_vertices[lods[l].vertex_offset].pos.x,
 			lods[l].vertex_count,
-			sizeof(geometry_full_vertex),
+			sizeof(geometry_vertex),
 			max_vertices,
 			max_triangles,
 			cone_weight);
@@ -402,7 +339,7 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 				meshlet.triangle_count,
 				&remap_vertices[lods[l].vertex_offset].pos.x,
 				lods[l].vertex_count,
-				sizeof(geometry_full_vertex));
+				sizeof(geometry_vertex));
 
 			cluster.push_back
 			({
@@ -422,7 +359,7 @@ bool build_geometry_resource(fastgltf::Asset& asset, fastgltf::Primitive& prim, 
 		exp_ccount += lod_cluster_counts[l];
 	}
 
-	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_full_vertex), nullptr, 0);
+	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_vertex), nullptr, 0);
 	vec4 msphere{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
 
 	format::geometry_meta meta{};
