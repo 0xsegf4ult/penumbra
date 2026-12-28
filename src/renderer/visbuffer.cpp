@@ -4,9 +4,8 @@
 #include <renderer/world.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/math/transform.hpp>
 #include <penumbra/config.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <penumbra/renderer.hpp>
 
 namespace penumbra
@@ -72,12 +71,12 @@ void renderer_visbuffer_cleanup(visibility_buffer& visbuffer)
 	gpu_destroy_pipeline(visbuffer_build_pso);
 }
 
-void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer cmd, uvec2 resolution)
+void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUCommandBuffer cmd, GPUExtent2D resolution)
 {
 	visbuffer.resolution = resolution;
 	visbuffer.texture = gpu_create_texture
 	({
-		.dim = uvec3{resolution, 1u},
+		.dim = {resolution.x, resolution.y, 1u},
 		.format = GPU_FORMAT_R32_UINT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_COLOR_ATTACHMENT
 	});
@@ -89,7 +88,7 @@ void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUComma
 
 	visbuffer.rt_payload0_tex = gpu_create_texture
 	({
-		.dim = uvec3{resolution, 1u},
+		.dim = {resolution.x, resolution.y, 1u},
 		.format = GPU_FORMAT_RGBA8_UNORM,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
@@ -100,7 +99,7 @@ void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUComma
 
 	visbuffer.rt_payload1_tex = gpu_create_texture
 	({
-		.dim = uvec3{resolution, 1u},
+		.dim = {resolution.x, resolution.y, 1u},
 		.format = GPU_FORMAT_RGB10A2_UNORM,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
@@ -111,7 +110,7 @@ void renderer_visbuffer_init_rendertarget(visibility_buffer& visbuffer, GPUComma
 
 	visbuffer.rt_payload2_tex = gpu_create_texture
 	({
-		.dim = uvec3{resolution, 1u},
+		.dim = {resolution.x, resolution.y, 1u},
 		.format = GPU_FORMAT_RGBA8_UNORM,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
 	});
@@ -214,7 +213,7 @@ void renderer_visbuffer_visualize(visibility_buffer& visbuffer, GPUCommandBuffer
 	struct VBVisualizeData
 	{
 		GPUDevicePointer instances;
-		uvec2 res;
+		GPUExtent2D res;
 		u32 visbuffer;
 		u32 output;
 	} shader_data;

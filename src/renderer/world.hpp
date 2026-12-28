@@ -2,7 +2,7 @@
 
 #include <penumbra/renderer.hpp>
 #include <penumbra/gpu.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {

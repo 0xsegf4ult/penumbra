@@ -1,7 +1,7 @@
 #include <penumbra/audio.hpp>
 #include <penumbra/cvar.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_audio.h>
@@ -40,7 +40,7 @@ void audio_init()
 	playback_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
 	set_mvol_cv(&mvol_cv);
 
-	log::info("audio: playback device: {} - {}", SDL_GetCurrentAudioDriver(), SDL_GetAudioDeviceName(playback_device));
+	log_info("audio: playback device: %s - %s", SDL_GetCurrentAudioDriver(), SDL_GetAudioDeviceName(playback_device));
 
 	for(int i = 0; i < 32; i++)
 	{

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <span>
 #include <string>
@@ -12,12 +12,12 @@ namespace penumbra::asset_baker
 
 struct geometry_vertex
 {
-	vec3 pos;
-	vec3 nrm;
-	vec4 tan;
-	vec2 uv;
-	uvec4 joints;
-	vec4 weights;
+	Vec3f pos;
+	Vec3f nrm;
+	Vec4f tan;
+	Vec2f uv;
+	u32 joints[4];
+	Vec4f weights;
 };
 
 enum class geometry_topology : u32

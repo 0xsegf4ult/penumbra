@@ -1,15 +1,16 @@
 #include <import/resource.hpp>
-#include <penumbra/math/transform.hpp>
 #include <penumbra/resource_id.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/renderer_geometry.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/transform.h>
 
 #include <meshoptimizer.h>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -18,62 +19,62 @@ using std::memcpy;
 namespace penumbra
 {
 
-const float signNotZero(float v)
+const f32 signNotZero(f32 v)
 {
 	return (v >= 0.0f) ? 1.0f : -1.0f;
 }
 
-u32 vec3_to_oct_snorm(const vec3& input, [[maybe_unused]]bool highp = false)
+u32 vec3f_to_oct_snorm(Vec3f input)
 {
-	Vector<u16, 2> projected;
+	u16 projected[2];
 
-	const float invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
+	const f32 invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
 
-	auto packSnorm16 = [](float f) -> u16 
+	auto packSnorm16 = [](f32 f) -> u16 
 	{
 		return static_cast<u16>(std::round(std::clamp(f, -1.0f, 1.0f) * 32767.0f));
 	};
 
 	if(input.z < 0.0f)
 	{
-		projected.x = packSnorm16((1.0f - std::abs(input.y * invl1norm)) * signNotZero(input.x));
-		projected.y = packSnorm16((1.0f - std::abs(input.x * invl1norm)) * signNotZero(input.y));
+		projected[0] = packSnorm16((1.0f - std::abs(input.y * invl1norm)) * signNotZero(input.x));
+		projected[1] = packSnorm16((1.0f - std::abs(input.x * invl1norm)) * signNotZero(input.y));
 	}
 	else
 	{
-		projected.x = packSnorm16(input.x * invl1norm);
-		projected.y = packSnorm16(input.y * invl1norm);
+		projected[0] = packSnorm16(input.x * invl1norm);
+		projected[1] = packSnorm16(input.y * invl1norm);
 	}
 
-	return std::bit_cast<u32>(projected);
+	return ((u32)projected[1] << 16) | projected[0];
 }
 
-float encode_diamond(const vec2& p)
+f32 encode_diamond(Vec2f p)
 {
-	const float x = p.x / (std::abs(p.x) + std::abs(p.y));
+	const f32 x = p.x / (std::abs(p.x) + std::abs(p.y));
 
-	auto sgn = [](float v) -> float
+	auto sgn = [](f32 v) -> f32
 	{
 		return (v > 0.0f) - (v < 0.0f);
 	};
 
-	const float py_sign = sgn(p.y);
+	const f32 py_sign = sgn(p.y);
 	return -py_sign * 0.25f * x + 0.5f + py_sign * 0.25f;
 }
 
-u32 encode_tangent(const vec3& normal, const vec3& tangent, bool flip)
+u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 {
-	vec3 t1;
+	Vec3f t1;
 	if(std::abs(normal.y) > std::abs(normal.z))
-		t1 = vec3{normal.y, -normal.x, 0.0f};
+		t1 = Vec3f{normal.y, -normal.x, 0.0f};
 	else
-		t1 = vec3{normal.z, 0.0f, -normal.x};
+		t1 = Vec3f{normal.z, 0.0f, -normal.x};
 
-	const vec3 nt1 = vec3::normalize(t1);
+	const Vec3f nt1 = vec3f_normalize(t1);
 
-	const vec3 t2 = vec3::cross(nt1, normal);
-	const vec2 packed_tangent = vec2(vec3::dot(tangent, nt1), vec3::dot(tangent, t2));
-	const float diamond = encode_diamond(packed_tangent);
+	const Vec3f t2 = vec3f_cross(nt1, normal);
+	const Vec2f packed_tangent = Vec2f(vec3f_dot(tangent, nt1), vec3f_dot(tangent, t2));
+	const f32 diamond = encode_diamond(packed_tangent);
 
 	u32 fbits = std::bit_cast<u32>(diamond);
 	if(flip)
@@ -88,7 +89,7 @@ std::vector<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx)
 {
 	std::vector<geometry_full_vertex> remap_vertices;
 	std::vector<u32> remap_table(ctx.indices.size());
-	size_t vertex_count = meshopt_generateVertexRemap(remap_table.data(), ctx.indices.data(), ctx.indices.size(), ctx.vertices.data(), ctx.vertices.size(), sizeof(geometry_full_vertex));
+	usize vertex_count = meshopt_generateVertexRemap(remap_table.data(), ctx.indices.data(), ctx.indices.size(), ctx.vertices.data(), ctx.vertices.size(), sizeof(geometry_full_vertex));
 
 	meshopt_remapIndexBuffer(ctx.indices.data(), ctx.indices.data(), ctx.indices.size(), remap_table.data());
 	remap_vertices.resize(vertex_count);
@@ -111,7 +112,7 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 
 	const u32 max_vertices = 64u;
 	const u32 max_triangles = 96u;
-	const float cone_weight = 0.25f;
+	const f32 cone_weight = 0.25f;
 
 	for(u32 l = 0; l < lods.size(); l++)
 	{
@@ -146,13 +147,13 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 				bool flipn = remap_vertices[vidx].tan.w < 0.0f;
 
 				geom_nor_tan_format nor_tan{};
-				nor_tan.x = vec3_to_oct_snorm(remap_vertices[vidx].nrm, false);
-				nor_tan.y = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.demote<3>(), flipn);
+				u32 ntx = vec3f_to_oct_snorm(remap_vertices[vidx].nrm);
+				u32 nty = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.xyz, flipn);
 				u32 voff;
 				
 				if(ctx.is_skinned)
-				{
-					Vector<u16, 2> oct_normal;
+				{/*
+					u16 oct_normal;
 					memcpy(&oct_normal, &nor_tan.x, sizeof(u32));
 					u32 joints = ((remap_vertices[vidx].joints[3] & 0xFF) << 24) |
 							  ((remap_vertices[vidx].joints[2] & 0xFF) << 16) |
@@ -162,18 +163,18 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 					ctx.vertex_skinned.push_back
 					({
 						remap_vertices[vidx].pos,
-						std::bit_cast<float>(nor_tan.y),
+						std::bit_cast<float>(nty),
 						remap_vertices[vidx].uv,
 						oct_normal,
 						joints,
 						remap_vertices[vidx].weights
-					});
+					});*/
 				}
 				else
 				{
 					ctx.vertex_pos.push_back(remap_vertices[vidx].pos);
 					ctx.vertex_uv.push_back(remap_vertices[vidx].uv);
-					ctx.vertex_nor_tan.push_back(nor_tan);
+					ctx.vertex_nor_tan.push_back(((u64)nty << 32) | ntx);
 				}
 			}
 
@@ -187,8 +188,8 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 				meshlet.vertex_count,
 				exp_icount,
 				meshlet.triangle_count * 3,
-				vec4{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius},
-				vec4{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff}
+				Vec4f{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius},
+				Vec4f{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff}
 			});
 
 			exp_vcount += meshlet.vertex_count;
@@ -205,7 +206,7 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 	}
 
 	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_full_vertex), nullptr, 0);
-	vec4 msphere = vec4{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
+	Vec4f msphere = Vec4f{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
 	return renderer_create_runtime_geometry
 	({
 	 	ctx.is_skinned ? nullptr : ctx.vertex_pos.data(),

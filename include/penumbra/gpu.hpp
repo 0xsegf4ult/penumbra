@@ -1,9 +1,9 @@
 #pragma once 
 
 #include <penumbra/array_proxy.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 #include <penumbra/window.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -101,6 +101,8 @@ using GPUTimestamp = u32;
 using GPUPipeline = u32;
 using GPUCommandAllocator = u32;
 using GPUCommandBuffer = u32;
+using GPUExtent2D = Vec2u;
+using GPUExtent3D = Vec3u;
 
 struct GPUPointer
 {
@@ -122,7 +124,7 @@ struct GPUPointer
 struct GPUTextureDesc
 {
 	GPUTextureType type{GPU_TEXTURE_2D};
-	uvec3 dim{0u, 0u, 1u};
+	GPUExtent3D dim{0u, 0u, 1u};
 	u32 mip_count{1};
 	u32 layer_count{1};
 	u32 sample_count{1};
@@ -156,7 +158,7 @@ struct GPUSamplerDesc
 	GPUAddressMode address_mode_v;
 	GPUAddressMode address_mode_w;
 	GPUCompareOp compare_op{GPU_COMPARE_OP_NONE};
-	float max_anisotropy{0.0f};
+	f32 max_anisotropy{0.0f};
 };
 
 struct GPUDepthStencilDesc
@@ -192,12 +194,20 @@ struct GPURenderTarget
 	GPUViewDesc view{};
 	GPULoadOP load_op{GPU_LOAD_OP_DONTCARE};
 	GPUStoreOP store_op{GPU_STORE_OP_STORE};
-	float clear{0.0f};
+	f32 clear{0.0f};
+};
+
+struct GPURect2D
+{
+	s32 x{0};
+	s32 y{0};
+	u32 w{0};
+	u32 h{0};
 };
 
 struct GPURenderPassDesc
 {
-	uvec4 render_area{0u};
+	GPURect2D render_area{0u};
 	array_proxy<GPURenderTarget> color_targets;
 	GPURenderTarget depth_target{};
 };
@@ -209,6 +219,7 @@ struct GPUIndirectCommand
 	u32 base_vertex;
 	u32 base_instance;
 };
+assert_size(GPUIndirectCommand, 16);
 
 struct GPUIndexedIndirectCommand
 {
@@ -218,6 +229,7 @@ struct GPUIndexedIndirectCommand
 	s32 vertex_offset;
 	u32 instance_id;
 };
+assert_size(GPUIndexedIndirectCommand, 20);
 
 struct GPUProperties
 {
@@ -291,13 +303,13 @@ void gpu_set_pipeline(GPUCommandBuffer cmd, GPUPipeline pipe);
 void gpu_set_depth_stencil_state(GPUCommandBuffer cmd, const GPUDepthStencilDesc& state); 
 void gpu_write_cbuffer_descriptor(GPUCommandBuffer cmd, const GPUPointer& cbuffer);
 
-void gpu_dispatch(GPUCommandBuffer cmd, void* data, uvec3 dim);
+void gpu_dispatch(GPUCommandBuffer cmd, void* data, GPUExtent3D dim);
 void gpu_dispatch_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim);
 
 void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp);
 void gpu_end_renderpass(GPUCommandBuffer cmd);
 
-void gpu_set_scissor(GPUCommandBuffer cmd, uvec4 scissor);
+void gpu_set_scissor(GPUCommandBuffer cmd, GPURect2D scissor);
 void gpu_set_cullmode(GPUCommandBuffer cmd, GPUCullMode mode);
 void gpu_bind_index_buffer(GPUCommandBuffer cmd, const GPUPointer& buffer, GPUIndexType type);
 
@@ -305,7 +317,7 @@ void gpu_draw(GPUCommandBuffer cmd, void* data, u32 vertex_count, u32 instance_c
 void gpu_draw_indexed(GPUCommandBuffer cmd, void* data, u32 index_count, u32 instance_count, u32 base_index, u32 base_vertex, u32 base_instance);
 void gpu_draw_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, u32 draw_count);
 void gpu_draw_indexed_indirect_count(GPUCommandBuffer cmd, void* data, const GPUPointer& commands, const GPUPointer& draw_count, u32 max_draw_count);
-void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, uvec3 dim);
+void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, GPUExtent3D dim);
 void gpu_dispatch_mesh_indirect(GPUCommandBuffer cmd, void* data, const GPUPointer& dim);
 
 void gpu_swapchain_init(window_t wnd);

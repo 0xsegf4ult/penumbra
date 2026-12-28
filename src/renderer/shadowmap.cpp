@@ -5,12 +5,12 @@
 #include <penumbra/renderer.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/math/matrix.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/math.h>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 #include <penumbra/cvar.hpp>
 #include <cstring>
+#include <math.h>
 #include <format>
 #include <vector>
 
@@ -105,12 +105,12 @@ void renderer_shadow_init(render_shadow_data& data)
 	cvar_register(&cvar_pcf_radius);
 	cvar_register(&cvar_csm_debug);
 
-	data.smap_transforms = gpu_allocate_memory(sizeof(mat4) * 512 * 2, GPU_MEMORY_MAPPED);
+	data.smap_transforms = gpu_allocate_memory(sizeof(Mat4f) * 512 * 2, GPU_MEMORY_MAPPED);
 
 	data.max_cascades = CSM_CASCADES; 
 	data.cascades.resize(data.max_cascades);
 	
-	log::info("renderer_csm_init: {} cascades, {}x{} unorm16 shadowmap", data.max_cascades, CSM_DIM, CSM_DIM);	
+	log_info("renderer_csm_init: %d cascades, %dx%d unorm16 shadowmap", data.max_cascades, CSM_DIM, CSM_DIM);	
 
 	auto cmd = gpu_record_commands(renderer_utility_allocator());
 	gpu_push_label(cmd, "shadow init");
@@ -150,7 +150,7 @@ void renderer_shadow_cleanup(render_shadow_data& data)
 	gpu_destroy_pipeline(shadowmap_opaque_pso);
 }
 
-void renderer_shadow_update(render_shadow_data& data, const render_camera_data& main_camera, vec3 light_dir)
+void renderer_shadow_update(render_shadow_data& data, const render_camera_data& main_camera, Vec3f light_dir)
 {
 	ZoneScoped;
 
@@ -162,29 +162,29 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 	data.max_cascades = std::min(u32(std::max(0, cvar_max_cascades.int_v)), CSM_CASCADES);
 	u32 maxc = data.max_cascades;
 
-	vec3 frustum_corners[8] =
+	Vec3f frustum_corners[8] =
 	{
-		vec3{-1.0f, 1.0f, 0.0f},
-		vec3{1.0f, 1.0f, 0.0f},
-		vec3{1.0f, -1.0f, 0.0f},
-		vec3{-1.0f, -1.0f, 0.0f},
-		vec3{-1.0f, 1.0f, 1.0f},
-		vec3{1.0f, 1.0f, 1.0f},
-		vec3{1.0f, -1.0f, 1.0f},
-		vec3{-1.0f, -1.0f, 1.0f}
+		Vec3f{-1.0f, 1.0f, 0.0f},
+		Vec3f{1.0f, 1.0f, 0.0f},
+		Vec3f{1.0f, -1.0f, 0.0f},
+		Vec3f{-1.0f, -1.0f, 0.0f},
+		Vec3f{-1.0f, 1.0f, 1.0f},
+		Vec3f{1.0f, 1.0f, 1.0f},
+		Vec3f{1.0f, -1.0f, 1.0f},
+		Vec3f{-1.0f, -1.0f, 1.0f}
 	};
 
-	float range = main_camera.zfar - main_camera.znear;
-       	float ratio = main_camera.zfar / main_camera.znear;
+	f32 range = main_camera.zfar - main_camera.znear;
+       	f32 ratio = main_camera.zfar / main_camera.znear;
 
-	float split_dist[4];
+	f32 split_dist[4];
 
 	for(u32 i = 0; i < maxc; i++)
 	{	
-		float p = (i + 1) / static_cast<float>(maxc);
-		float log = main_camera.znear * std::pow(ratio, p);
-		float uniform = main_camera.znear + range * p;
-		float d = data.csm_lambda * log + (1.0f - data.csm_lambda) * uniform;
+		f32 p = (i + 1) / static_cast<f32>(maxc);
+		f32 log = main_camera.znear * powf(ratio, p);
+		f32 uniform = main_camera.znear + range * p;
+		f32 d = data.csm_lambda * log + (1.0f - data.csm_lambda) * uniform;
 
 		split_dist[i] = (d - main_camera.znear) / range;
 	}
@@ -195,30 +195,30 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
          * for unprojecting the frustum corners.
          * Set a finite far plane corresponding to user settings.
          */
-	mat4 proj_finite = main_camera.proj;
+	Mat4f proj_finite = main_camera.proj;
 	proj_finite[2][2] = main_camera.znear / range;
 	proj_finite[3][2] = main_camera.znear * main_camera.zfar / range;
 
-	mat4 inv_cam = mat4::inverse(main_camera.view * proj_finite);
+	Mat4f inv_cam = mat4f_inverse(mat4f_mul(proj_finite, main_camera.view));
 	for(int i = 0; i < 8; i++)
 	{
-		vec4 inv_corner = vec4{frustum_corners[i], 1.0f} * inv_cam;
-		frustum_corners[i] = inv_corner.demote<3>() / inv_corner.w;
+		Vec4f inv_corner = mat4f_mulv(inv_cam, Vec4f{frustum_corners[i], 1.0f});
+		frustum_corners[i] = inv_corner.xyz / inv_corner.w;
 	}
 		
-	vec3 forward = light_dir;
-	const vec3 ref = std::abs(vec3::dot(forward, vector_world_up)) > 0.999f
-		? vec3{1.0f, 0.0f, 0.0f}
-		: vector_world_up;
-	vec3 right = vec3::normalize(vec3::cross(forward, ref));
-	vec3 up = vec3::normalize(vec3::cross(right, forward));
+	Vec3f forward = light_dir;
+	const Vec3f ref = std::abs(vec3f_dot(forward, vec3f_world_up())) > 0.999f
+		? Vec3f{1.0f, 0.0f, 0.0f}
+		: vec3f_world_up();
+	Vec3f right = vec3f_normalize(vec3f_cross(forward, ref));
+	Vec3f up = vec3f_normalize(vec3f_cross(right, forward));
 
-	float prev_split_dist = 0.0f;
+	f32 prev_split_dist = 0.0f;
 	for(u32 i = 0; i < maxc; i++)
 	{
 		auto& cascade = data.cascades[i];
 
-		vec3 fc_copy[8];
+		Vec3f fc_copy[8];
 		for(int j = 0; j < 4; j++)
 		{
 			auto dist = frustum_corners[j] - frustum_corners[j + 4];
@@ -227,53 +227,58 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 		}
 		prev_split_dist = split_dist[i];
 
-		vec3 fcenter{0.0f};
+		Vec3f fcenter = vec3f_zero();
 		for(int i = 0; i < 8; i++)
 			fcenter += fc_copy[i];
 
 		fcenter /= 8.0f;
 
-		float radius = 0.0f;
+		f32 radius = 0.0f;
 		for(int i = 0; i < 8; i++)
-			radius = std::max(radius, (fc_copy[i] - fcenter).magnitude());
+			radius = std::max(radius, vec3f_length(fc_copy[i] - fcenter));
 
-		radius = std::ceil(radius * 16.0f) / 16.0f;
+		radius = ceilf(radius * 16.0f) / 16.0f;
 
-		auto sp_point = vec4{0.0f, 0.0f, -1.0f * (main_camera.znear + split_dist[i] * range), 1.0f} * main_camera.proj;
+		auto sp_point = mat4f_mulv(main_camera.proj, Vec4f{0.0f, 0.0f, -1.0f * (main_camera.znear + split_dist[i] * range), 1.0f});
 		cascade.split_point = sp_point.z / sp_point.w;
 
 		auto pos = fcenter - (light_dir * radius);
 
-		float tX = vec3::dot(pos, right);
-		float tY = vec3::dot(pos, up);
-		float tZ = vec3::dot(pos, forward);
+		f32 tX = vec3f_dot(pos, right);
+		f32 tY = vec3f_dot(pos, up);
+		f32 tZ = vec3f_dot(pos, forward);
 
 		render_camera_data smap_camera
 		{
-			.view = 
-			{
-				vec4{right.x, up.x, -forward.x, 0.0f},
-				vec4{right.y, up.y, -forward.y, 0.0f},
-				vec4{right.z, up.z, -forward.z, 0.0f},
-				vec4{    -tX,  -tY,         tZ, 1.0f}
+			.view = {
+				right.x,    right.y,    right.z,    -tX,
+				up.x,       up.y,       up.z,       -tY,
+				-forward.x, -forward.y, -forward.z,  tZ,
+				      0.0f,       0.0f,       0.0f, 1.0f
 			},
-			.proj = mat4::make_ortho(-radius, radius, -radius, radius, 0.0f, radius * 2.0f),
+			.proj = mat4f_ortho(-radius, radius, -radius, radius, 0.0f, 2.0f * radius),
 			.position = pos,
 			.znear = 0.0f,
 			.zfar = radius * 2.0f
 		};
 
-		auto cam_mtx = smap_camera.view * smap_camera.proj;
-		vec4 sorigin = vec4{0.0f, 0.0f, 0.0f, 1.0f} * cam_mtx;
-		auto hres = static_cast<float>(cascade.dim / 2);
+		auto cam_mtx = mat4f_mul(smap_camera.proj, smap_camera.view);
+		Vec4f sorigin = mat4f_mulv(cam_mtx, Vec4f{0.0f, 0.0f, 0.0f, 1.0f});
+		auto hres = static_cast<f32>(cascade.dim / 2);
 		sorigin *= hres;
-		vec2 rorigin = vec2{std::round(sorigin.x - 0.5f) + 0.5f, std::round(sorigin.y - 0.5f) + 0.5f};
-		vec2 rounding = rorigin - vec2{sorigin.x, sorigin.y};
+		Vec2f rorigin = Vec2f{roundf(sorigin.x - 0.5f) + 0.5f, roundf(sorigin.y - 0.5f) + 0.5f};
+		Vec2f rounding = rorigin - Vec2f{sorigin.x, sorigin.y};
 		rounding /= hres;
-		mat4 rounding_mtx = mat4::make_translation(vec3{rounding.x, rounding.y, 0.0f});
 
-		auto mtx = cam_mtx * rounding_mtx;
-		memcpy(gpu_map_memory(data.smap_transforms) + (i + 512 * renderer_gfx_frame_index()) * sizeof(mat4), &mtx, sizeof(mat4));
+		Mat4f rounding_mtx = {
+			1.0f, 0.0f, 0.0f, rounding.x,
+			0.0f, 1.0f, 0.0f, rounding.y,
+			0.0f, 0.0f, 1.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 1.0f
+		};
+
+		auto mtx = mat4f_mul(rounding_mtx, cam_mtx);
+		memcpy(gpu_map_memory(data.smap_transforms) + (i + 512 * renderer_gfx_frame_index()) * sizeof(Mat4f), &mtx, sizeof(Mat4f));
 		renderer_update_view(cascade.render_view, smap_camera);
 	}
 }
@@ -294,7 +299,7 @@ void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd)
 	} shader_data;
 	shader_data.objects = gpu_host_to_device_pointer(renderer_world_get_objects());
 	shader_data.vertex_pos = gpu_host_to_device_pointer(geometry_storage.vertex_pos);
-	shader_data.smap_data = gpu_host_to_device_pointer(data.smap_transforms) + (512 * renderer_gfx_frame_index() * sizeof(mat4));
+	shader_data.smap_data = gpu_host_to_device_pointer(data.smap_transforms) + (512 * renderer_gfx_frame_index() * sizeof(Mat4f));
 
 	struct AMShaderData
 	{

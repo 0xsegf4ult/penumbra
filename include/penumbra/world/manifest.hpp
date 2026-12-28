@@ -1,9 +1,7 @@
 #pragma once
 
-#include <penumbra/math/vector.hpp>
-#include <penumbra/math/quaternion.hpp>
-#include <penumbra/math/matrix.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 #include <penumbra/vfs.hpp>
 
 #include <string_view>
@@ -39,7 +37,7 @@ struct world_staticmesh_entry
 {
 	world_path_ref geometry;
 	world_path_ref material;
-	mat4 transform;
+	Mat4f transform;
 };
 
 static_assert(sizeof(world_staticmesh_entry) == 80, "world_staticmesh_entry layout changed");
@@ -49,9 +47,9 @@ struct world_physics_entry
 	u32 shape_type;
 	u32 padding;
 	world_path_ref resource; // Used for Hull/Mesh shapes
-	vec3 center;
-	Quaternion rotation;
-	vec3 half_extent; // Or radius/height
+	Vec3f center;
+	Quatf rotation;
+	Vec3f half_extent; // Or radius/height
 };
 
 static_assert(sizeof(world_physics_entry) == 56, "world_physics_entry layout changed");
@@ -60,7 +58,7 @@ struct world_entity_entry
 {
 	u32 class_id;
 	u32 blob_size;      // Size of custom logic data
-	mat4 transform;
+	Mat4f transform;
 	// Property blob follows immediately after this struct in the binary file
 };
 

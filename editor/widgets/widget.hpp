@@ -1,5 +1,5 @@
 #pragma once
-#include <penumbra/math/vector.hpp>
+#include <penumbra/math.h>
 #include <penumbra/ui.hpp>
 #include <string>
 
@@ -15,7 +15,7 @@ public:
 	virtual void configure() {}
 	virtual void on_draw() {}
 	
-	uvec2 get_size() const
+	Vec2u get_size() const
 	{
 		return size;
 	}
@@ -50,7 +50,7 @@ public:
 protected:
 	std::string_view title;
 	ImGuiWindowFlags wflags;
-	uvec2 size{0u};
+	Vec2u size{0u, 0u};
 	bool open{true};
 };
 

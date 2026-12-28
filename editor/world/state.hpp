@@ -1,10 +1,10 @@
 #pragma once
 
 #include <world/envmap.hpp>
-#include <penumbra/math/transform.hpp>
 #include <penumbra/ecs.hpp>
 #include <penumbra/renderer.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/transform.h>
 #include <string>
 
 namespace penumbra
@@ -24,7 +24,7 @@ void add_entity_as_child(ecs::registry& graph, ecs::entity parent, ecs::entity c
 void unlink_entity(ecs::registry& graph, ecs::entity entity);
 
 struct transform_dirty_t{};
-mat4 get_entity_world_matrix(ecs::registry& graph, ecs::entity entity);
+Mat4f get_entity_world_matrix(ecs::registry& graph, ecs::entity entity);
 
 struct WorldState
 {
@@ -33,7 +33,7 @@ struct WorldState
 	ecs::entity spawn(std::string_view name);
 	void set_envmap(const EnvironmentMap& envmap);
 	void update_transforms();
-	void update_entity_subtree(ecs::entity entity, mat4 matrix_world);
+	void update_entity_subtree(ecs::entity entity, const Mat4f& matrix_world);
 	void set_night(bool state);
 
 	ecs::registry entities;

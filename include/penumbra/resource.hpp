@@ -1,9 +1,9 @@
 #pragma once
 
+#include <penumbra/base.h>
 #include <penumbra/resource_id.hpp>
 #include <penumbra/resource_format.hpp>
 #include <penumbra/vfs.hpp>
-#include <penumbra/types.hpp>
 
 #include <cstddef>
 #include <span>

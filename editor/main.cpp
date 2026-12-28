@@ -48,7 +48,6 @@ int main(int argc, const char** argv)
 	auto world_state = std::make_unique<WorldState>();
 	auto editor = std::make_unique<Editor>(penumbra_get_window(), world_state.get(), argc, argv);
 
-
 	penumbra_run(editor.get(), prepare_update, call_fupd, call_vupd);
 
 	editor.reset();

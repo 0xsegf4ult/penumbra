@@ -3,7 +3,7 @@
 
 #include <penumbra/cmd.hpp>
 #include <penumbra/ui.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <string>
 #include <vector>
@@ -19,7 +19,7 @@ ConsoleWidget::ConsoleWidget() : Widget("Console")
 
 void ConsoleWidget::on_draw()
 {
-	const float footer_reserve = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeightWithSpacing();
+	const f32 footer_reserve = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeightWithSpacing();
 
 	if(ImGui::BeginChild("ScrollingRegion", ImVec2(0, -footer_reserve), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_HorizontalScrollbar))
 	{

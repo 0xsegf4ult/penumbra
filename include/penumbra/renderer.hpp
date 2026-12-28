@@ -1,12 +1,11 @@
 #pragma once
 
 #include <penumbra/array_proxy.hpp>
-#include <penumbra/math/matrix.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/resource_id.hpp>
+#include <penumbra/base.h>
 #include <penumbra/gpu.hpp>
+#include <penumbra/math.h>
+#include <penumbra/resource_id.hpp>
 #include <penumbra/window.hpp>
-#include <penumbra/types.hpp>
 
 #include <functional>
 #include <string_view>
@@ -77,12 +76,12 @@ struct render_gpu_timings
 
 struct render_camera_data
 {
-	mat4 view;
-	mat4 proj;
-	vec3 position;
-	float znear;
-	float zfar;
-	float exposure;
+	Mat4f view;
+	Mat4f proj;
+	Vec3f position;
+	f32 znear;
+	f32 zfar;
+	f32 exposure;
 };
 
 struct render_environment_map
@@ -94,10 +93,10 @@ struct render_environment_map
 
 struct render_environment_data
 {
-	vec3 light_direction{0.0f, -1.0f, 0.0f};
-	vec3 light_color{1.0f};
-	float light_intensity{1.0f};
-	float ambient_intensity{1.0f};
+	Vec3f light_direction{0.0f, -1.0f, 0.0f};
+	Vec3f light_color{1.0f, 1.0f, 1.0f};
+	f32 light_intensity{1.0f};
+	f32 ambient_intensity{1.0f};
 	render_environment_map envmap;
 };
 
@@ -108,7 +107,7 @@ struct render_view_desc
 
 struct render_object_desc
 {
-	mat4 transform;
+	Mat4f transform;
 	ResourceID geometry;
 	ResourceID material{0u};
 	ResourceID skeleton{0u};
@@ -117,13 +116,13 @@ struct render_object_desc
 struct render_light_desc
 {
 	render_light_type type{RENDER_LIGHT_TYPE_POINT};
-	vec3 position{0.0f};
-	vec3 direction{0.0f, 0.0f, -1.0f};
-	vec3 color{1.0f};
-	float intensity{1.0f};
-	float radius{5.0f};
-	float inner_cone{42.5f};
-	float outer_cone{45.0f};
+	Vec3f position{0.0f, 0.0f, 0.0f};
+	Vec3f direction{0.0f, 0.0f, -1.0f};
+	Vec3f color{1.0f, 1.0f, 1.0f};
+	f32 intensity{1.0f};
+	f32 radius{5.0f};
+	f32 inner_cone{42.5f};
+	f32 outer_cone{45.0f};
 	bool shadowcast{true};
 };
 
@@ -132,7 +131,7 @@ struct visbuffer_data
 	GPUTextureDescriptor* texture;
 	GPUDevicePointer instances;
 	GPUDevicePointer objects;
-	uvec2 resolution;
+	GPUExtent2D resolution;
 };
 
 using visbuffer_hook = std::function<void(GPUCommandBuffer, visbuffer_data, u32)>;
@@ -145,8 +144,8 @@ void renderer_process_frame(double dt);
 u32 renderer_gfx_frame_index();
 const render_gpu_timings& renderer_gpu_timings();
 
-uvec2 renderer_get_render_resolution();
-void renderer_update_render_resolution(uvec2 res);
+GPUExtent2D renderer_get_render_resolution();
+void renderer_update_render_resolution(GPUExtent2D res);
 void renderer_set_output_rendertarget(GPUTexture rt);
 
 void renderer_update_camera(const render_camera_data& data);
@@ -157,8 +156,8 @@ void renderer_update_view(renderViewID view, const render_camera_data& camera);
 renderObjectID renderer_world_insert_object(const render_object_desc& desc);
 void renderer_world_remove_object(renderObjectID object);
 void renderer_world_set_object_visible(renderObjectID object, bool visible);
-void renderer_world_update_object(renderObjectID object, const mat4& transform);
-void renderer_world_update_skin(renderObjectID object, const mat4* bones, u16 count);
+void renderer_world_update_object(renderObjectID object, const Mat4f& transform);
+void renderer_world_update_skin(renderObjectID object, const Mat4f* bones, u16 count);
 
 renderLightID renderer_world_insert_light(const render_light_desc& desc);
 void renderer_world_update_light(renderLightID light, const render_light_desc& desc);

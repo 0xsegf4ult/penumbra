@@ -1,11 +1,11 @@
 #include <penumbra/asset_baker/geometry.hpp>
 
 #include <penumbra/format/geometry.hpp>
-#include <penumbra/math/vector.hpp>
 #include <penumbra/renderer_geometry.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <meshoptimizer.h>
 
@@ -36,62 +36,63 @@ struct geometry_full_lod
 
 constexpr u32 geometry_max_lod_count = 8;
 
-const float sign_not_zero(float v)
+const f32 sign_not_zero(f32 v)
 {
 	return (v >= 0.0f) ? 1.0f : -1.0f;
 }
 
-u32 vec3_to_oct_snorm(const vec3& input)
+u32 vec3f_to_oct_snorm(Vec3f input)
 {
-	Vector<u16, 2> projected;
+	u16 projected[2];
 
-	const float invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
+	const f32 invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
 
-	auto pack_snorm16 = [](float f) -> u16
+	auto pack_snorm16 = [](f32 f) -> u16
 	{
 		return static_cast<u16>(std::round(std::clamp(f, -1.0f, 1.0f) * 32767.0f));
 	};
 
 	if(input.z < 0.0f)
 	{
-		projected.x = pack_snorm16((1.0f - std::abs(input.y * invl1norm)) * sign_not_zero(input.x));
-		projected.y = pack_snorm16((1.0f - std::abs(input.x * invl1norm)) * sign_not_zero(input.y));
+		projected[0] = pack_snorm16((1.0f - std::abs(input.y * invl1norm)) * sign_not_zero(input.x));
+		projected[1] = pack_snorm16((1.0f - std::abs(input.x * invl1norm)) * sign_not_zero(input.y));
 	}
 	else
 	{
-		projected.x = pack_snorm16(input.x * invl1norm);
-		projected.y = pack_snorm16(input.y * invl1norm);
+		projected[0] = pack_snorm16(input.x * invl1norm);
+		projected[1] = pack_snorm16(input.y * invl1norm);
 	}
 
-	return std::bit_cast<u32>(projected);
+	//TODO: verify if correct
+	return ((u32)projected[1] << 16) | projected[0];
 }
 
-float encode_diamond(const vec2& p)
+float encode_diamond(Vec2f p)
 {
-	const float x = p.x / (std::abs(p.x) + std::abs(p.y));
+	const f32 x = p.x / (std::abs(p.x) + std::abs(p.y));
 
-	auto sgn = [](float v) -> float
+	auto sgn = [](f32 v) -> f32
 	{
 		return (v > 0.0f) - (v < 0.0f);
 	};
 
-	const float py_sign = sgn(p.y);
+	const f32 py_sign = sgn(p.y);
 	return -py_sign * 0.25f * x + 0.5f + py_sign * 0.25f;
 }
 
-u32 encode_tangent(const vec3& normal, const vec3& tangent, bool flip)
+u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 {
-	vec3 t1;
+	Vec3f t1;
 	if(std::abs(normal.y) > std::abs(normal.z))
-		t1 = vec3{normal.y, -normal.x, 0.0f};
+		t1 = Vec3f{normal.y, -normal.x, 0.0f};
 	else
-		t1 = vec3{normal.z, 0.0f, -normal.x};
+		t1 = Vec3f{normal.z, 0.0f, -normal.x};
 
-	const vec3 nt1 = vec3::normalize(t1);
+	const Vec3f nt1 = vec3f_normalize(t1);
 
-	const vec3 t2 = vec3::cross(nt1, normal);
-	const vec2 packed_tangent = vec2{vec3::dot(tangent, nt1), vec3::dot(tangent, t2)};
-	const float diamond = encode_diamond(packed_tangent);
+	const Vec3f t2 = vec3f_cross(nt1, normal);
+	const Vec2f packed_tangent = Vec2f{vec3f_dot(tangent, nt1), vec3f_dot(tangent, t2)};
+	const f32 diamond = encode_diamond(packed_tangent);
 
 	u32 fbits = std::bit_cast<u32>(diamond);
 	if(flip)
@@ -106,7 +107,7 @@ std::vector<geometry_vertex> geometry_prepare(std::vector<geometry_vertex>& vert
 {
 	std::vector<geometry_vertex> remap_vertices;
 	std::vector<u32> remap_table(indices.size());
-	size_t vertex_count = meshopt_generateVertexRemap(remap_table.data(), indices.data(), indices.size(), vertices.data(), vertices.size(), sizeof(geometry_vertex));
+	usize vertex_count = meshopt_generateVertexRemap(remap_table.data(), indices.data(), indices.size(), vertices.data(), vertices.size(), sizeof(geometry_vertex));
 
 	meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap_table.data());
 	remap_vertices.resize(vertex_count);
@@ -127,7 +128,7 @@ bool convert_indices(geometry_topology type, std::span<const u32> raw, std::vect
 		out.assign(raw.begin(), raw.end());
 		return true;
 	case geometry_topology::triangle_strip:
-		for(size_t i = 0; i + 2 < raw.size(); i++)
+		for(usize i = 0; i + 2 < raw.size(); i++)
 		{
 			if((i % 2) == 0)
 				out.insert(out.end(), {raw[i], raw[i + 1], raw[i + 2]});
@@ -136,7 +137,7 @@ bool convert_indices(geometry_topology type, std::span<const u32> raw, std::vect
 		}
 		return true;
 	case geometry_topology::triangle_fan:
-		for(size_t i = 1; i + 1 < raw.size(); i++)
+		for(usize i = 1; i + 1 < raw.size(); i++)
 			out.insert(out.end(), {raw[0], raw[i], raw[i + 1]});
 		return true;
 	default:
@@ -146,7 +147,7 @@ bool convert_indices(geometry_topology type, std::span<const u32> raw, std::vect
 }
 
 template<typename T>
-std::span<const u8> bytes_of(const T* data, size_t count)
+std::span<const u8> bytes_of(const T* data, usize count)
 {
 	return {reinterpret_cast<const u8*>(data), count * sizeof(T)};
 }
@@ -205,19 +206,19 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 	s32 voffset = lods[0].vertex_count;
 	u32 offset = lods[0].index_count;
 
-	float vweights[3] = {0.5f, 0.5f, 0.5f};
+	f32 vweights[3] = {0.5f, 0.5f, 0.5f};
 
 	for(u32 l = 1; l < geometry_max_lod_count; l++)
 	{
 		tmplod_vtx.clear();
 		tmplod.clear();
 		u32 options = 0;
-		const float target_error = 1e-2f;
-		size_t target_index_count = (size_t(double(lods[l - 1].index_count) * 0.65) / 3) * 3;
+		const f32 target_error = 1e-2f;
+		usize target_index_count = (usize(f64(lods[l - 1].index_count) * 0.65) / 3) * 3;
 		if(target_index_count < 128)
 			options = meshopt_SimplifyLockBorder;
 
-		float lod_error = 0.0f;
+		f32 lod_error = 0.0f;
 		u32 lod_size = meshopt_simplifyWithAttributes(
 			tmplod.data(),
 			indices.data() + lods[l - 1].index_offset,
@@ -238,7 +239,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 		if(lods[l - 1].index_count == lod_size || lod_size == 0)
 			break;
 
-		if(lod_size >= size_t(double(lods[l - 1].index_count) * 0.95))
+		if(lod_size >= usize(f64(lods[l - 1].index_count) * 0.95))
 			break;
 
 		u32 vtx_size = meshopt_optimizeVertexFetch(
@@ -263,7 +264,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 
 	const u32 max_vertices = 64u;
 	const u32 max_triangles = 96u;
-	const float cone_weight = 0.25f;
+	const f32 cone_weight = 0.25f;
 
 	for(u32 l = 0; l < num_lods; l++)
 	{
@@ -319,13 +320,11 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 				u32 vidx = lod_cluster_vertices[l][meshlet.vertex_offset + i] + lods[l].vertex_offset;
 				bool flipn = remap_vertices[vidx].tan.w < 0.0f;
 
-				geom_nor_tan_format nor_tan{};
-				nor_tan.x = vec3_to_oct_snorm(remap_vertices[vidx].nrm);
-				nor_tan.y = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.demote<3>(), flipn);
-
+				u32 ntx = vec3f_to_oct_snorm(remap_vertices[vidx].nrm);
+				u32 nty = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.xyz, flipn);
 				vertex_pos.push_back(remap_vertices[vidx].pos);
 				vertex_uv.push_back(remap_vertices[vidx].uv);
-				vertex_nor_tan.push_back(nor_tan);
+				vertex_nor_tan.push_back(((u64)nty << 32) | ntx);
 			}
 
 			export_indices.insert(
@@ -347,8 +346,8 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 				meshlet.vertex_count,
 				exp_icount,
 				meshlet.triangle_count * 3,
-				vec4{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius},
-				vec4{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff}
+				Vec4f{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius},
+				Vec4f{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff}
 			});
 
 			exp_vcount += meshlet.vertex_count;
@@ -360,7 +359,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 	}
 
 	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_vertex), nullptr, 0);
-	vec4 msphere{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
+	Vec4f msphere{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
 
 	format::geometry_meta meta{};
 	meta.vertex_format = static_cast<u32>(format::geometry_vertex_format::static_mesh);

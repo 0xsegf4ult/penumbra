@@ -1,8 +1,6 @@
 #include <core.hpp>
-#include <import/qmap.hpp>
 #include <world/state.hpp>
 #include <world/envmap.hpp>
-#include <world/prefab.hpp>
 #include <world/components/animation.hpp>
 #include <world/components/camera.hpp>
 #include <world/components/lights.hpp>
@@ -16,8 +14,9 @@
 
 #include <penumbra/cvar.hpp>
 #include <penumbra/gpu.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/math/transform.hpp>
+#include <penumbra/log.h>
+#include <penumbra/math.h>
+#include <penumbra/transform.h>
 #include <penumbra/physics.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/resource.hpp>
@@ -92,7 +91,7 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 		const std::string_view geometry_ref = world_manifest_path(manifest, entry.geometry);
 		if(geometry_ref.empty())
 		{
-			log::error("editor: manifest mesh {} has an empty geometry path", i);
+			log_error("editor: manifest mesh %u has an empty geometry path", i);
 			continue;
 		}
 
@@ -100,7 +99,7 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 		const ResourceID geometry_id = resource_manager_load(geometry_path);
 		if(!resource_manager_get(geometry_id, RESOURCE_TYPE_GEOMETRY))
 		{
-			log::error("editor: failed to load manifest mesh {} geometry [{}]", i, geometry_ref);
+			log_error("editor: failed to load manifest mesh %u geometry [%s]", i, geometry_ref);
 			continue;
 		}
 
@@ -112,7 +111,7 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 			material_id = resource_manager_load(material_path);
 			if(!resource_manager_get(material_id, RESOURCE_TYPE_MATERIAL))
 			{
-				log::warn("editor: failed to load manifest mesh {} material [{}]", i, material_ref);
+				log_warn("editor: failed to load manifest mesh %u material [%s]", i, material_ref);
 				material_id = ResourceID{};
 			}
 		}
@@ -126,15 +125,16 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 
 		if(!renderer_id)
 		{
-			log::error("editor: failed to insert manifest mesh {} into renderer", i);
+			log_error("editor: failed to insert manifest mesh %u into renderer", i);
 			continue;
 		}
 
-		const auto [translation, rotation, scale] = decompose(entry.transform);
+		//FIXME: mat4f decompose
+		/*const auto [translation, rotation, scale] = decompose(entry.transform);
 		const ecs::entity entity = world.spawn(std::format("mesh_{}", i));
 		world.entities.get<Transform>(entity) = Transform{translation, rotation, scale};
 		add_entity_as_child(world.entities, world.root, entity);
-		world.entities.emplace<render_object_component>(entity, geometry_id, material_id, renderer_id);
+		world.entities.emplace<render_object_component>(entity, geometry_id, material_id, renderer_id);*/
 		loaded++;
 	}
 
@@ -165,7 +165,7 @@ Editor::Editor(window_t wnd, WorldState* ws, int argc, const char** argv) : wind
 	if(manifest.meshes)
 	{
 		const u32 loaded = load_manifest_meshes(*world, manifest, manifest_path);
-		log::info("editor: spawned {} of {} manifest meshes", loaded, manifest.header.mesh_count);
+		log_info("editor: spawned %u of %u manifest meshes", loaded, manifest.header.mesh_count);
 	}
 /*
 	qmap_import_context import_ctx{world};
@@ -231,7 +231,7 @@ void Editor::variable_update(double dt)
 	}
 
 	Transform tmp_bone_ls[64];
-	mat4 tmp_bone_ws[64];
+	Mat4f tmp_bone_ws[64];
 
 	for(auto [entity, transform, r_obj, r_skel] : world->entities.view<Transform, render_object_component, render_skeleton_component>().each())
 	{
@@ -258,17 +258,17 @@ void Editor::variable_update(double dt)
 				{
 					if((anim_c->cur_time >= channel.timestamps[i]) && (anim_c->cur_time <= channel.timestamps[i + 1]))
 					{
-						float a = (anim_c->cur_time - channel.timestamps[i]) / (channel.timestamps[i + 1] / channel.timestamps[i]);
+						f32 a = (anim_c->cur_time - channel.timestamps[i]) / (channel.timestamps[i + 1] / channel.timestamps[i]);
 						switch(channel.path)
 						{
 						case ANIM_PATH_TRANSLATION:
-							tmp_bone_ls[channel.bone].translation = mix(reinterpret_cast<vec3*>(channel.values.data())[i], reinterpret_cast<vec3*>(channel.values.data())[i + 1], a);
+							tmp_bone_ls[channel.bone].pos = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data())[i], reinterpret_cast<Vec3f*>(channel.values.data())[i + 1], a);
 							break;
 						case ANIM_PATH_ROTATION:
-							tmp_bone_ls[channel.bone].rotation = Quaternion::normalize(Quaternion::slerp(reinterpret_cast<Quaternion*>(channel.values.data())[i], reinterpret_cast<Quaternion*>(channel.values.data())[i + 1], a));
+							tmp_bone_ls[channel.bone].rot = quatf_nlerp(reinterpret_cast<Quatf*>(channel.values.data())[i], reinterpret_cast<Quatf*>(channel.values.data())[i + 1], a);
 							break;
 						case ANIM_PATH_SCALE:
-							tmp_bone_ls[channel.bone].scale = mix(reinterpret_cast<vec3*>(channel.values.data())[i], reinterpret_cast<vec3*>(channel.values.data())[i + 1], a);
+							tmp_bone_ls[channel.bone].scale = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data())[i], reinterpret_cast<Vec3f*>(channel.values.data())[i + 1], a);
 							break;
 						}
 					}
@@ -279,13 +279,13 @@ void Editor::variable_update(double dt)
 		for(u32 i = 0; i < skeleton->bone_count; i++)
 		{
 			if(skeleton->bone_parents[i] > 0)
-				tmp_bone_ws[i] = tmp_bone_ls[i].as_matrix() * tmp_bone_ws[skeleton->bone_parents[i] - 1];
+				tmp_bone_ws[i] = mat4f_mul(tmp_bone_ws[skeleton->bone_parents[i] - 1], transform_to_mat4f(tmp_bone_ls[i]));
 			else
-				tmp_bone_ws[i] = tmp_bone_ls[i].as_matrix();
+				tmp_bone_ws[i] = transform_to_mat4f(tmp_bone_ls[i]);
 		}
 
 		for(u32 i = 0; i < skeleton->bone_count; i++)
-			tmp_bone_ws[i] = skeleton->bone_inv_bind_matrices[i] * tmp_bone_ws[i];
+			tmp_bone_ws[i] = mat4f_mul(tmp_bone_ws[i], skeleton->bone_inv_bind_matrices[i]);
 
 		renderer_world_update_skin(r_obj.renderer_objectID, &tmp_bone_ws[0], skeleton->bone_count);
 	}
@@ -448,7 +448,7 @@ void Editor::create_rendertarget()
 {
 	framebuffer_tex = gpu_create_texture
 	({
-		.dim = uvec3{last_vp_size, 1u},
+		.dim = {last_vp_size, 1u},
 		.format = GPU_FORMAT_BGRA8_SRGB,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_COLOR_ATTACHMENT
 	});
@@ -472,22 +472,22 @@ void Editor::update_main_camera()
 
 	const float near = camera.near_plane;
 
-	const float focal_length = 1.0f / std::tan(to_radians(camera.vertical_fov) / 2.0f);
-	const float aspect_ratio = static_cast<float>(res.w) / static_cast<float>(res.h);
+	const float focal_length = 1.0f / std::tan(camera.vertical_fov * DEG2RAD / 2.0f);
+	const float aspect_ratio = static_cast<f32>(res.w) / static_cast<f32>(res.h);
 	const float x = focal_length / aspect_ratio;
 	const float y = -focal_length;
 
 	render_camera_data cam_data
 	{
-		.view = mat4::make_translation(-camera_transform.translation) * Quaternion::make_mat4(~camera_transform.rotation),
-		.proj =
-		{
-			vec4{x,     0.0f,  0.0f,  0.0f},
-			vec4{0.0f,     y,  0.0f,  0.0f},
-			vec4{0.0f,  0.0f,  0.0f, -1.0f},
-			vec4{0.0f,  0.0f,  near,  0.0f}
-		},
-		.position = camera_transform.translation,
+		.view = transform_to_view_mat4f_unscaled(camera_transform),
+		// Reverse Z, infinite far plane
+                .proj = {
+                        x,     0.0f,  0.0f,  0.0f,
+                        0.0f,     y,  0.0f,  0.0f,
+                        0.0f,  0.0f,  0.0f,  near,
+                        0.0f,  0.0f, -1.0f,  0.0f
+                },	
+		.position = camera_transform.pos,
 		.znear = near,
 		.zfar = camera.far_plane,
 		.exposure = camera.get_exposure()

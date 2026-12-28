@@ -2,7 +2,7 @@
 
 #include <penumbra/cmd.hpp>
 #include <penumbra/config.hpp>
-#include <penumbra/log.hpp>
+#include <penumbra/log.h>
 #include <penumbra/panic.hpp>
 
 #include <algorithm>
@@ -191,17 +191,16 @@ void gpu_diag_check_stalls()
 	std::string report;
 	diag_build_report(report, reason);
 
-	log::critical("{}", report);
+	log_error("%s", report.c_str());
 
 	{
 		std::ofstream file("gpu_hang_report.txt", std::ios::trunc);
 		if(file)
 		{
 			file << report;
-			log::critical("gpu: full report written to gpu_hang_report.txt");
 		}
 		else
-			log::critical("gpu: failed to write gpu_hang_report.txt");
+			log_error("gpu: failed to write gpu_hang_report.txt");
 	}
 
 	panic(std::format("gpu: {}\nsee gpu_hang_report.txt", reason));
@@ -216,7 +215,7 @@ static void diag_dump_state_cmd(cmd_args_t)
 {
 	std::string report;
 	diag_build_report(report, "manual dump (gpu_dump_state)");
-	log::info("{}", report);
+	log_info("%s", report.c_str());
 }
 
 static cmd_t diag_dump_cmd

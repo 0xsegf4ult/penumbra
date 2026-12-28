@@ -1,7 +1,7 @@
 #pragma once
 
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 namespace penumbra
 {
@@ -19,13 +19,13 @@ enum WM_MSGBOX_TYPE
 void wm_message_box(const char* title, const char* message, WM_MSGBOX_TYPE type);
 using window_t = u64;
 
-window_t wm_create_window(const char* title, uvec2 wnd_size);
+window_t wm_create_window(const char* title, Vec2u wnd_size);
 void wm_destroy_window(window_t window);
 
 void wm_poll_events();
 bool wm_requested_close();
 
-uvec2 wm_get_size(window_t window);
+Vec2u wm_get_size(window_t window);
 bool wm_is_fullscreen(window_t window);
 void wm_set_fullscreen(window_t window, bool state);
 

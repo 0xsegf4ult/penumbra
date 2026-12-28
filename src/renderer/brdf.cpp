@@ -2,8 +2,8 @@
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
@@ -19,7 +19,7 @@ GPUTextureDescriptor renderer_brdf_init()
 	});
 	gpu_set_pipeline_debug_name(brdflut_pso, "brdflut");
 
-	log::info("renderer: generating BRDF lookup table: 512x512 1024 integration steps");
+	log_info("renderer: generating BRDF lookup table: 512x512 1024 integration steps");
 	brdflut_tex = gpu_create_texture
 	({
 		.dim = {512u, 512u, 1u},

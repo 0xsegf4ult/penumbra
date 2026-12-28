@@ -1,7 +1,7 @@
 #pragma once
 
-#include <penumbra/math/transform.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/transform.h>
 #include <string>
 #include <vector>
 
@@ -55,8 +55,8 @@ struct anim_channel
 	animation_path_t path;
 	animation_interp_t interp;
 
-	std::vector<float> timestamps;
-	std::vector<float> values;
+	std::vector<f32> timestamps;
+	std::vector<f32> values;
 };
 
 struct animation_resource
@@ -64,8 +64,8 @@ struct animation_resource
 	std::string name;
 	std::vector<anim_channel> channels;
 
-	float start_time;
-	float end_time;
+	f32 start_time;
+	f32 end_time;
 };
 
 struct skeleton_resource
@@ -75,7 +75,7 @@ struct skeleton_resource
 	std::vector<std::string> bone_names;
 	std::vector<Transform> bone_transforms;
 	std::vector<u16> bone_parents;
-	std::vector<mat4> bone_inv_bind_matrices;
+	std::vector<Mat4f> bone_inv_bind_matrices;
 
 	u16 bone_count;
 };

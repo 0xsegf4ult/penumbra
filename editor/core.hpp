@@ -38,7 +38,7 @@ private:
 	Viewport* widget_viewport;
 	ConsoleWidget* console;
 
-	uvec2 last_vp_size{800u, 600u};
+	Vec2u last_vp_size{800u, 600u};
 	GPUTexture framebuffer_tex;
 	GPUTextureDescriptor framebuffer;
 };

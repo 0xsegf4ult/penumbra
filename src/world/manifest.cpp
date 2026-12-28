@@ -1,6 +1,6 @@
 #include <penumbra/world/manifest.hpp>
 
-#include <penumbra/log.hpp>
+#include <penumbra/log.h>
 #include <penumbra/vfs.hpp>
 
 #include <cstring>
@@ -41,13 +41,13 @@ world_manifest world_load_manifest(const vfs_path& path)
 	vfs_slice file = vfs_open(path);
 	if(!file.data)
 	{
-		log::error("manifest: failed to open [{}]", path.string());
+		log_error("manifest: failed to open [%s]", path.string().c_str());
 		return {};
 	}
 
 	auto fail = [&](const char* reason) -> world_manifest
 	{
-		log::error("manifest: invalid [{}]: {}", path.string(), reason);
+		log_error("manifest: invalid [%s]: %s", path.string().c_str(), reason);
 		vfs_close(file);
 		return {};
 	};
@@ -146,9 +146,9 @@ world_manifest world_load_manifest(const vfs_path& path)
 	if(file.vfs_slot != 0)
 		retained_manifest_files.push_back(file);
 
-	log::info(
-		"manifest: loaded [{}] ({} meshes, {} physics, {} entities)",
-		path.string(),
+	log_info(
+		"manifest: loaded [%s] (%u meshes, %u physics, %u entities)",
+		path.string().c_str(),
 		header.mesh_count,
 		header.phys_count,
 		header.entity_count);

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <penumbra/gpu.hpp>
-#include <penumbra/types.hpp>
 
 namespace penumbra
 {

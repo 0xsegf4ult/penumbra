@@ -1,11 +1,12 @@
 #pragma once
 
-#include <cmath>
+#include <penumbra/base.h>
+#include <math.h>
 
 namespace penumbra
 {
 
-enum CameraProjection : int
+enum CameraProjection : s32
 {
 	CAMERA_PROJECTION_PERSPECTIVE,
 	CAMERA_PROJECTION_ORTHOGRAPHIC
@@ -13,20 +14,20 @@ enum CameraProjection : int
 
 struct camera_component
 {
-	float vertical_fov{70.0f};
-	float near_plane{0.1f};
-	float far_plane{100.0f};
+	f32 vertical_fov{70.0f};
+	f32 near_plane{0.1f};
+	f32 far_plane{100.0f};
 	CameraProjection projection{CAMERA_PROJECTION_PERSPECTIVE};
 
-	float aperture{8.0f};
-	float shutter_speed{60.0f};
-	float iso{100.0f};
-	float exposure_compensation{0.0f};
+	f32 aperture{8.0f};
+	f32 shutter_speed{60.0f};
+	f32 iso{100.0f};
+	f32 exposure_compensation{0.0f};
 
-	float get_exposure() const
+	f32 get_exposure() const
 	{
-		float ev100 = std::log2f(((aperture * aperture) / (1.0f / shutter_speed)) * (100 / iso)) - exposure_compensation;
-		return 1.0f / (1.2f * std::powf(2.0f, ev100));
+		f32 ev100 = log2f(((aperture * aperture) / (1.0f / shutter_speed)) * (100 / iso)) - exposure_compensation;
+		return 1.0f / (1.2f * powf(2.0f, ev100));
 	}
 };
 

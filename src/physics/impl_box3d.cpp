@@ -1,6 +1,9 @@
 #include <penumbra/physics.hpp>
-#include <penumbra/log.hpp>
+#include <penumbra/log.h>
 #include <box3d/box3d.h>
+
+#include <cstring>
+#include <vector>
 
 #include <tracy/Tracy.hpp>
 
@@ -11,7 +14,7 @@ static b3WorldId world;
 
 static void impl_box3d_log(const char* message)
 {
-	log::info("physics_box3d: {}", message);
+	log_info("physics_box3d: %s", message);
 }
 
 void physics_init()
@@ -24,7 +27,7 @@ void physics_init()
 	world = b3CreateWorld(&worldDef);
 
 	b3Version ver = b3GetVersion();
-	log::info("physics: initialized backend Box3D v{}.{}.{}", ver.major, ver.minor, ver.revision);
+	log_info("physics: initialized backend Box3D v%u.%u.%u", ver.major, ver.minor, ver.revision);
 }
 
 void physics_shutdown()
@@ -32,7 +35,7 @@ void physics_shutdown()
 	b3DestroyWorld(world);
 }
 
-void physics_world_simulate(float dt, int substeps)
+void physics_world_simulate(f32 dt, int substeps)
 {
 	ZoneScoped;
 	b3World_Step(world, dt, substeps);
@@ -88,7 +91,7 @@ physicsShape physics_create_capsule(physicsBody body, const physicsShapeDesc& de
 	return b3CreateCapsuleShape(body, &def, reinterpret_cast<const b3Capsule*>(&capsule));
 }
 
-physicsShape physics_create_box(physicsBody body, const physicsShapeDesc& desc, vec3 half_sizes)
+physicsShape physics_create_box(physicsBody body, const physicsShapeDesc& desc, Vec3f half_sizes)
 {
 	b3BoxHull box = b3MakeBoxHull(half_sizes.x, half_sizes.y, half_sizes.z);
 
@@ -96,7 +99,25 @@ physicsShape physics_create_box(physicsBody body, const physicsShapeDesc& desc, 
 	return b3CreateHullShape(body, &def, &box.base);
 }
 
-void physics_world_cast_ray(vec3 origin, vec3 translation, physicsQueryFilter filter, physicsCastCallback callback, void* callback_context)
+physicsShape physics_create_hull(physicsBody body, const physicsShapeDesc& desc, const physicsHullData* hull)
+{
+	auto def = parse_shapedef(desc);
+	return b3CreateHullShape(body, &def, hull);
+}
+
+physicsShape physics_create_mesh(physicsBody body, const physicsShapeDesc& desc, const physicsMeshData* mesh, Vec3f scale)
+{
+	auto def = parse_shapedef(desc);
+	return b3CreateMeshShape(body, &def, mesh, (b3Vec3){scale.x, scale.y, scale.z});
+}
+
+physicsShape physics_create_compound(physicsBody body, const physicsShapeDesc& desc, const physicsCompoundData* compound)
+{
+	auto def = parse_shapedef(desc);
+	return b3CreateCompoundShape(body, &def, compound);
+}
+
+void physics_world_cast_ray(Vec3f origin, Vec3f translation, physicsQueryFilter filter, physicsCastCallback callback, void* callback_context)
 {
 	b3Pos b_origin = b3ToPos((b3Vec3){origin.x, origin.y, origin.z});
 	b3Vec3 b_translation = (b3Vec3){translation.x, translation.y, translation.z};
@@ -107,7 +128,7 @@ void physics_world_cast_ray(vec3 origin, vec3 translation, physicsQueryFilter fi
 	b3World_CastRay(world, b_origin, b_translation, b_filter, callback, callback_context);
 }
 
-physicsRayResult physics_world_cast_ray_closest(vec3 origin, vec3 translation, physicsQueryFilter filter)
+physicsRayResult physics_world_cast_ray_closest(Vec3f origin, Vec3f translation, physicsQueryFilter filter)
 {
 	b3Pos b_origin = b3ToPos((b3Vec3){origin.x, origin.y, origin.z});
 	b3Vec3 b_translation = (b3Vec3){translation.x, translation.y, translation.z};
@@ -119,14 +140,14 @@ physicsRayResult physics_world_cast_ray_closest(vec3 origin, vec3 translation, p
 	return
 	{
 		res.shapeId,
-		vec3{res.point.x, res.point.y, res.point.z},
-		vec3{res.normal.x, res.normal.y, res.normal.z},
+		{res.point.x, res.point.y, res.point.z},
+		{res.normal.x, res.normal.y, res.normal.z},
 		res.fraction,
 		res.hit
 	};
 }
 
-void physics_world_cast_shape(vec3 origin, const physicsShapeProxy& proxy, vec3 translation, physicsQueryFilter filter, physicsCastCallback callback, void* callback_context)
+void physics_world_cast_shape(Vec3f origin, const physicsShapeProxy& proxy, Vec3f translation, physicsQueryFilter filter, physicsCastCallback callback, void* callback_context)
 {
 	ZoneScoped;
 
@@ -139,7 +160,7 @@ void physics_world_cast_shape(vec3 origin, const physicsShapeProxy& proxy, vec3 
 	b3World_CastShape(world, b_origin, &proxy, b_translation, b_filter, callback, callback_context);
 }
 
-float physics_world_cast_mover(vec3 origin, const physicsCapsule& capsule, vec3 translation, physicsQueryFilter filter)
+float physics_world_cast_mover(Vec3f origin, const physicsCapsule& capsule, Vec3f translation, physicsQueryFilter filter)
 {
 	ZoneScoped;
 
@@ -153,7 +174,7 @@ float physics_world_cast_mover(vec3 origin, const physicsCapsule& capsule, vec3 
 	return b3World_CastMover(world, b_origin, b_capsule, b_translation, b_filter, nullptr, nullptr); 
 }
 
-void physics_world_collide_mover(vec3 origin, const physicsCapsule& capsule, physicsQueryFilter filter, physicsPlaneCallback callback, void* context)
+void physics_world_collide_mover(Vec3f origin, const physicsCapsule& capsule, physicsQueryFilter filter, physicsPlaneCallback callback, void* context)
 {
 	ZoneScoped;
 
@@ -166,20 +187,20 @@ void physics_world_collide_mover(vec3 origin, const physicsCapsule& capsule, phy
 	b3World_CollideMover(world, b_origin, b_capsule, b_filter, callback, context);
 }
 
-physicsPlaneSolverResult physics_solve_planes(vec3 target_delta, physicsCollisionPlane* planes, int count)
+physicsPlaneSolverResult physics_solve_planes(Vec3f target_delta, physicsCollisionPlane* planes, s32 count)
 {
 	ZoneScoped;
 	return b3SolvePlanes((b3Vec3){target_delta.x, target_delta.y, target_delta.z}, planes, count);
 }
 
-vec3 physics_clip_vector(vec3 vector, const physicsCollisionPlane* planes, int count)
+Vec3f physics_clip_vector(Vec3f vector, const physicsCollisionPlane* planes, s32 count)
 {
 	ZoneScoped;
 	b3Vec3 result = b3ClipVector((b3Vec3){vector.x, vector.y, vector.z}, planes, count);
-	return vec3{result.x, result.y, result.z};
+	return {result.x, result.y, result.z};
 }
 
-void physics_body_set_target_transform(physicsBody body, vec3 position, Quaternion rotation, float timestep, bool wake)
+void physics_body_set_target_transform(physicsBody body, Vec3f position, Quatf rotation, f32 timestep, bool wake)
 {	
 	b3WorldTransform target
 	{
@@ -193,6 +214,70 @@ void physics_body_set_target_transform(physicsBody body, vec3 position, Quaterni
 u64 physics_shape_get_userdata(physicsShape shape)
 {
 	return (u64)b3Shape_GetUserData(shape);
+}
+
+physicsHullData* physics_bake_hull(const physicsHull& hull, s32 max_vertices)
+{
+	return b3CreateHull((b3Vec3*)hull.points, hull.num_points, max_vertices);
+}
+
+void physics_destroy_hull(physicsHullData* hull)
+{
+	b3DestroyHull(hull);
+}
+
+physicsCompoundData* physics_bake_compound(const physicsCompoundPart* parts, u32 count)
+{
+	std::vector<b3CompoundHullDef> hulls(count);
+
+	for(u32 i = 0; i < count; i++)
+	{
+		hulls[i].hull = parts[i].hull;
+		hulls[i].transform = b3Transform
+		{
+			.p = b3Vec3{parts[i].position.x, parts[i].position.y, parts[i].position.z},
+			.q = b3Quat{b3Vec3{parts[i].rotation.x, parts[i].rotation.y, parts[i].rotation.z}, parts[i].rotation.w}
+		};
+		hulls[i].material = b3DefaultSurfaceMaterial();
+	}
+		
+	b3CompoundDef def;
+	def.capsuleCount = 0;
+	def.capsules = nullptr;
+	def.hullCount = count;
+	def.hulls = hulls.data();
+	def.meshCount = 0;
+	def.meshes = nullptr;
+	def.sphereCount = 0;
+	def.spheres = nullptr;
+
+	return b3CreateCompound(&def);
+}
+
+void physics_destroy_compound(physicsCompoundData* compound)
+{
+	b3DestroyCompound(compound);
+}
+
+size_t physics_serialize_compound(physicsCompoundData* compound, u8* out_buffer, size_t out_size)
+{
+	int byteCount = compound->byteCount;
+	if(byteCount > out_size)
+		return 0;
+
+	u8* cmp_bytes = b3ConvertCompoundToBytes(compound);
+	memcpy(out_buffer, cmp_bytes, byteCount);
+	b3DestroyCompound(compound);
+	return byteCount;
+}
+
+const physicsCompoundData* physics_load_compound(u8* buffer, size_t size)
+{
+	const auto* raw = b3ConvertBytesToCompound(buffer, size);
+	if(!raw)
+		return nullptr;
+
+	return raw;
 }
 
 }

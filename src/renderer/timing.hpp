@@ -1,8 +1,8 @@
 #pragma once
 
+#include <penumbra/base.h>
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
-#include <penumbra/types.hpp>
 
 namespace penumbra
 {

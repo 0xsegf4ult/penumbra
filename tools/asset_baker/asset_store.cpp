@@ -87,7 +87,7 @@ std::string relative_ref(std::string_view from_dir, std::string_view target)
 asset_store::asset_store(std::filesystem::path root)
 	: root_(std::move(root))
 {
-	constexpr const char* categories[] = {"geometry", "materials", "textures"};
+	constexpr const char* categories[] = {"geometry", "materials", "textures", "collision"};
 	for(const char* category : categories)
 	{
 		std::error_code ec;

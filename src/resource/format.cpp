@@ -22,11 +22,6 @@ u32 checksum_step(u32 hash, const u8* data, size_t size)
 	return hash;
 }
 
-u64 align_up(u64 value, u64 alignment)
-{
-	return (value + alignment - 1u) & ~(alignment - 1u);
-}
-
 void set_error(const char** error, const char* message)
 {
 	if(error)

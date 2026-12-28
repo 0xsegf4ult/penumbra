@@ -1,7 +1,7 @@
 #include <penumbra/resource.hpp>
 #include <penumbra/hash.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 #include <penumbra/vfs.hpp>
 #include <penumbra/resource_format.hpp>
 
@@ -152,7 +152,7 @@ ResourceID rm_load_resource(
 {
 	if(context->loading_paths.contains(loading_key))
 	{
-		log::error("resource: cyclic dependency while loading [{}]", source_path.string());
+		log_error("resource: cyclic dependency while loading [%s]", source_path.string().c_str());
 		return 0;
 	}
 
@@ -168,7 +168,7 @@ ResourceID rm_load_resource(
 	const char* error = nullptr;
 	if(!format::validate_resource({file.data, static_cast<size_t>(file.size)}, view, &error))
 	{
-		log::error("resource: invalid resource [{}]: {}", source_path.string(), error ? error : "unknown error");
+		log_error("resource: invalid resource [%s]: %s", source_path.string().c_str(), error ? error : "unknown error");
 		return fail();
 	}
 
@@ -185,7 +185,7 @@ ResourceID rm_load_resource(
 	{
 		if(dependency_section.size() % sizeof(format::dependency_entry) != 0)
 		{
-			log::error("resource: malformed dependency table");
+			log_error("resource: malformed dependency table");
 			return fail();
 		}
 
@@ -200,21 +200,21 @@ ResourceID rm_load_resource(
 
 			if(entry.kind != format::ref_kind::path)
 			{
-				log::error("resource: unsupported dependency reference kind {}", static_cast<u32>(entry.kind));
+				log_error("resource: unsupported dependency reference kind %u", static_cast<u32>(entry.kind));
 				release_dependencies();
 				return fail();
 			}
 
 			if(entry.expected_type >= RESOURCE_TYPE_COUNT)
 			{
-				log::error("resource: invalid dependency type {}", entry.expected_type);
+				log_error("resource: invalid dependency type %u", entry.expected_type);
 				release_dependencies();
 				return fail();
 			}
 
 			if(entry.path_length == 0 || entry.path_offset > strings.size() || entry.path_length > strings.size() - entry.path_offset)
 			{
-				log::error("resource: dependency path is out of range");
+				log_error("resource: dependency path is out of range");
 				release_dependencies();
 				return fail();
 			}
@@ -223,7 +223,7 @@ ResourceID rm_load_resource(
 			const vfs_path resolved = vfs_resolve_relative(source_path, relative);
 			if(resolved.empty())
 			{
-				log::error("resource: failed to resolve dependency path [{}]", relative);
+				log_error("resource: failed to resolve dependency path [%s]", relative);
 				release_dependencies();
 				return fail();
 			}
@@ -231,7 +231,7 @@ ResourceID rm_load_resource(
 			ResourceID rid = resource_manager_load(resolved);
 			if(!rid || !pool_slot_valid(static_cast<resource_type>(entry.expected_type), rid))
 			{
-				log::error("resource: failed to load dependency [{}] for [{}]", relative, source_path.string());
+				log_error("resource: failed to load dependency [%s] for [%s]", relative, source_path.string().c_str());
 				if(rid)
 					resource_manager_unload(rid);
 				release_dependencies();
@@ -245,7 +245,7 @@ ResourceID rm_load_resource(
 	u32 idx = pool.free_head;
 	if(idx == 0 || !pool.on_load)
 	{
-		log::error("resource: out of pool memory for resource type {}", static_cast<u32>(view.header.type));
+		log_error("resource: out of pool memory for resource type %u", static_cast<u32>(view.header.type));
 		release_dependencies();
 		return fail();
 	}
@@ -260,7 +260,7 @@ ResourceID rm_load_resource(
 	bool loaded = pool.on_load(idx, view, dependency_ids, out_buffer);
 	if(!loaded)
 	{
-		log::error("resource: loader rejected [{}]", source_path.string());
+		log_error("resource: loader rejected [%s]", source_path.string().c_str());
 		slot.next_free = pool.free_head;
 		pool.free_head = idx;
 		release_dependencies();
@@ -305,7 +305,7 @@ ResourceID resource_manager_load(const vfs_path& path)
 	vfs_slice file = vfs_open(path);
 	if(!file.data)
 	{
-		log::error("resource: failed to open {}", path_view);
+		log_error("resource: failed to open %s", path_view);
 		return 0;
 	}
 

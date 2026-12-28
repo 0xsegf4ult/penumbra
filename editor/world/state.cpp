@@ -8,8 +8,8 @@
 #include <penumbra/renderer.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/renderer_material.hpp>
-#include <penumbra/math/transform.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/transform.h>
 #include <tracy/Tracy.hpp>
 #include <string>
 #include <cassert>
@@ -63,16 +63,16 @@ void unlink_entity(ecs::registry& graph, ecs::entity entity)
 	}
 }
 
-mat4 get_entity_world_matrix(ecs::registry& graph, ecs::entity entity)
+Mat4f get_entity_world_matrix(ecs::registry& graph, ecs::entity entity)
 {
 	ZoneScoped;
 
 	entity_relationship& re = graph.get<entity_relationship>(entity);
 	Transform& tx = graph.get<Transform>(entity);
 	if(graph.valid(re.parent))
-		return tx.as_matrix() * get_entity_world_matrix(graph, re.parent);
+		return mat4f_mul(get_entity_world_matrix(graph, re.parent), transform_to_mat4f(tx));
 	else
-		return tx.as_matrix();
+		return transform_to_mat4f(tx);
 }
 
 WorldState::WorldState()
@@ -85,7 +85,7 @@ WorldState::WorldState()
 
 	env = spawn("env");
 	add_entity_as_child(entities, root, env);
-	entities.emplace<directional_light_component>(env, vec3{-0.14f, -0.3f, -0.3f}, vec3{0.68f, 0.53f, 0.46f}, 38000.0f);
+	entities.emplace<directional_light_component>(env, Vec3f{-0.14f, -0.3f, -0.3f}, Vec3f{0.68f, 0.53f, 0.46f}, 38000.0f);
 
 	env_day = load_envmap("common://kloppenheim");
 	//env_night = load_envmap("hdri/kloppenheim_night");
@@ -117,14 +117,14 @@ void WorldState::set_night(bool state)
 	if(state)
 	{
 		set_envmap(env_night);
-		entities.get<directional_light_component>(env).color = vec3{0.53f, 0.57f, 0.78f};
+		entities.get<directional_light_component>(env).color = Vec3f{0.53f, 0.57f, 0.78f};
 		entities.get<directional_light_component>(env).intensity = 1.0f;
 		ambient_intensity = 1.0f;
 	}
 	else
 	{
 		set_envmap(env_day);
-		entities.get<directional_light_component>(env).color = vec3{0.68f, 0.53f, 0.46f};
+		entities.get<directional_light_component>(env).color = Vec3f{0.68f, 0.53f, 0.46f};
 		entities.get<directional_light_component>(env).intensity = 48000.0f;
 		ambient_intensity = 1200.0f;
 	}
@@ -144,7 +144,7 @@ void WorldState::update_transforms()
 	}
 }
 
-void WorldState::update_entity_subtree(ecs::entity entity, mat4 matrix_world)
+void WorldState::update_entity_subtree(ecs::entity entity, const Mat4f& matrix_world)
 {
 	auto* robj = entities.try_get<render_object_component>(entity);
 	if(robj)
@@ -155,14 +155,14 @@ void WorldState::update_entity_subtree(ecs::entity entity, mat4 matrix_world)
 	if(auto* terr = entities.try_get<terrain_component>(entity))
 	{
 		for(size_t i = 0; i < terr->tiles.size(); i++)
-			renderer_world_update_object(terr->tiles[i], terr->tile_local[i] * matrix_world);
+			renderer_world_update_object(terr->tiles[i], mat4f_mul(matrix_world, terr->tile_local[i]));
 	}
 
 	entity_relationship& re = entities.get<entity_relationship>(entity);
 	ecs::entity child = re.first_child;
 	while(entities.valid(child))
 	{
-		update_entity_subtree(child, entities.get<Transform>(child).as_matrix() * matrix_world);
+		update_entity_subtree(child, mat4f_mul(matrix_world, transform_to_mat4f(entities.get<Transform>(child))));
 		child = entities.get<entity_relationship>(child).next_sibling;
 	}
 }

@@ -3,7 +3,7 @@
 #include <widgets/widget.hpp>
 
 #include <penumbra/ecs.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {

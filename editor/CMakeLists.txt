@@ -4,10 +4,7 @@ target_include_directories(editor PRIVATE ${PROJECT_SOURCE_DIR}/external ${CMAKE
 target_link_libraries(editor PUBLIC penumbra::engine PRIVATE meshoptimizer)
 target_sources(editor PRIVATE
 	import/geometry.cpp
-	import/qmap.cpp
-	world/prefab.cpp
 	world/state.cpp
-	world/terrain.cpp
 	widgets/console.cpp
 	widgets/inspector.cpp
 	widgets/scenegraph.cpp

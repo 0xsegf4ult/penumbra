@@ -1,8 +1,8 @@
 #pragma once
 
-#include <penumbra/math/vector.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 #include <penumbra/resource_id.hpp>
-#include <penumbra/types.hpp>
 
 namespace penumbra
 {
@@ -13,9 +13,9 @@ enum geometry_vertex_format : u32
         VERTEX_FORMAT_SKINNED
 };
 
-using geom_position_format = vec3;
-using geom_uv_format = vec2;
-using geom_nor_tan_format = uvec2;
+using geom_position_format = Vec3f;
+using geom_uv_format = Vec2f;
+using geom_nor_tan_format = u64;
 using geom_index_format = u8;
 
 struct geom_lod_format
@@ -31,18 +31,18 @@ struct geom_cluster_format
         u32 index_offset;
         u32 index_count;
 
-        vec4 sphere;
-        vec4 cone;
+        Vec4f sphere;
+        Vec4f cone;
 };
 
 struct geom_skinned_format
 {
-        vec3 pos;
+        Vec3f pos;
         float enc_tangent;
-        vec2 uv;
-        Vector<u16, 2> oct_normal;
+        Vec2f uv;
+        u32 oct_normal;
         u32 joints;
-        vec4 weights;
+        Vec4f weights;
 };
 
 static_assert(sizeof(geom_position_format) == 12, "geom_position_format layout changed");
@@ -64,7 +64,7 @@ struct geometry_resource
         u32 l0_cluster_count;
         u32 lod_offset;
         u32 lod_count;
-        vec4 sphere;
+        Vec4f sphere;
         u64 syncval;
         bool skinned_vertex;
 };
@@ -85,7 +85,7 @@ struct geometry_import_desc
        	u32 lod_count;
 	u32 l0_cluster_count;
 
-	vec4 sphere;
+	Vec4f sphere;
 };
 
 ResourceID renderer_create_runtime_geometry(const geometry_import_desc& desc);

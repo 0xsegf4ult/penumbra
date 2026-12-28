@@ -2,12 +2,11 @@
 #include <penumbra/input.hpp>
 #include <penumbra/input_keys.hpp>
 #include <penumbra/window.hpp>
-#include <penumbra/math/matrix.hpp>
-#include <penumbra/math/vector.hpp>
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <tracy/Tracy.hpp>
 
@@ -160,8 +159,8 @@ bool imgui_backend_init(window_t window)
 		
 	io.Fonts->AddFontDefault();
 
-	int width = 0;
-	int height = 0;
+	s32 width = 0;
+	s32 height = 0;
 	u8* pixels = nullptr;
 
 	io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
@@ -193,7 +192,7 @@ bool imgui_backend_init(window_t window)
 	rd->index_data = gpu_allocate_memory(sizeof(ImDrawIdx) * max_indices * 2, GPU_MEMORY_HOST, GPU_BUFFER_INDEX);
 
 	for(int i = 0; i < 2; i++)
-		rd->cbuf_matrix[i] = gpu_allocate_memory(sizeof(mat4), GPU_MEMORY_HOST, GPU_BUFFER_UNIFORM);
+		rd->cbuf_matrix[i] = gpu_allocate_memory(sizeof(Mat4f), GPU_MEMORY_HOST, GPU_BUFFER_UNIFORM);
 
 	GPUBlendDesc alpha_blend
 	{
@@ -242,7 +241,7 @@ void imgui_backend_shutdown()
 	imgui_context = nullptr;
 }
 
-void imgui_backend_render(GPUCommandBuffer cmd, double dt)
+void imgui_backend_render(GPUCommandBuffer cmd, f64 dt)
 {
 	ZoneScoped;
 
@@ -251,12 +250,12 @@ void imgui_backend_render(GPUCommandBuffer cmd, double dt)
 
 	auto wdim = wm_get_size(bd->window);
 
-	io.DisplaySize.x = static_cast<float>(wdim.w);
-	io.DisplaySize.y = static_cast<float>(wdim.h);
+	io.DisplaySize.x = static_cast<f32>(wdim.w);
+	io.DisplaySize.y = static_cast<f32>(wdim.h);
 	io.DisplayFramebufferScale.x = 1.0f;
 	io.DisplayFramebufferScale.y = 1.0f;
 
-	io.DeltaTime = dt > 0.0 ? static_cast<float>(dt) : (1.0f / 60.0f);
+	io.DeltaTime = dt > 0.0 ? static_cast<f32>(dt) : (1.0f / 60.0f);
 
 	ImGui::NewFrame();
 	ImGuizmo::BeginFrame();
@@ -298,8 +297,16 @@ void imgui_backend_render(GPUCommandBuffer cmd, double dt)
 	} shader_data;
 	shader_data.vertex_data = gpu_host_to_device_pointer(rd->vertex_data);
 	
-	auto proj = mat4::make_ortho(0.0f, io.DisplaySize.x, io.DisplaySize.y, 0.0f, 0.0f, 1.0f);
-	memcpy(gpu_map_memory(rd->cbuf_matrix[rd->frame_index]), &proj, sizeof(mat4));
+	Mat4f proj = {
+		2.0f / io.DisplaySize.x, 0.0f, 0.0f, -1.0f,
+		0.0f, 2.0f / io.DisplaySize.y, 0.0f, -1.0f,
+		0.0f, 0.0f, -1.0f, 0.0f,
+		0.0f, 0.0f, 0.0f, 1.0f
+	};
+
+	//Mat4f proj = mat4f_ortho(0.0f, io.DisplaySize.x, io.DisplaySize.y, 0.0f, 0.0f, 1.0f);
+
+	memcpy(gpu_map_memory(rd->cbuf_matrix[rd->frame_index]), &proj, sizeof(Mat4f));
 	gpu_write_cbuffer_descriptor(cmd, rd->cbuf_matrix[rd->frame_index]);
 	
 	gpu_bind_index_buffer(cmd, rd->index_data, GPU_INDEX_TYPE_U16);
@@ -325,9 +332,10 @@ void imgui_backend_render(GPUCommandBuffer cmd, double dt)
 				if(clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
 					continue;
 
-				uvec4 scissor
+				GPURect2D scissor
 				{
-					u32(clip_min.x), u32(clip_min.y),
+					s32(clip_min.x), 
+					s32(clip_min.y),
 					u32(clip_max.x - clip_min.x),
 					u32(clip_max.y - clip_min.y)
 				};

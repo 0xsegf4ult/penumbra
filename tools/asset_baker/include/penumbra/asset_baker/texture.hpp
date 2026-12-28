@@ -2,7 +2,7 @@
 
 #include <penumbra/format/texture.hpp>
 #include <penumbra/gpu.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <filesystem>
 #include <span>

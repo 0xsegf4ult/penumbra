@@ -1,7 +1,7 @@
 #pragma once
 
 #include <penumbra/resource_id.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <cstring>
 #include <span>
@@ -34,7 +34,10 @@ enum resource_section_kind : u32
 	RESOURCE_SECTION_TEXTURE_SUBRESOURCES	= 0x3001,
 	RESOURCE_SECTION_TEXTURE_DATA		= 0x3002,
 
-	RESOURCE_SECTION_MATERIAL_META		= 0x4000
+	RESOURCE_SECTION_MATERIAL_META		= 0x4000,
+
+	RESOURCE_SECTION_COLLISION_META		= 0x5000,
+	RESOURCE_SECTION_COLLISION_DATA		= 0x5001,
 };
 
 struct resource_header

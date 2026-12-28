@@ -1,9 +1,7 @@
 #pragma once
 
-#include <penumbra/math/matrix.hpp>
-#include <penumbra/math/quaternion.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <filesystem>
 #include <string>
@@ -18,22 +16,22 @@ struct manifest_mesh_entry
 {
 	std::string geometry;
 	std::string material;
-	mat4 transform{mat4::identity()};
+	Mat4f transform{mat4f_identity()};
 };
 
 struct manifest_physics_entry
 {
 	u32 shape_type{0};
 	std::string resource;
-	vec3 center{};
-	Quaternion rotation{Quaternion::identity()};
-	vec3 half_extent{};
+	Vec3f center{};
+	Quatf rotation{quatf_identity()};
+	Vec3f half_extent{};
 };
 
 struct manifest_entity_entry
 {
 	u32 class_id{0};
-	mat4 transform{mat4::identity()};
+	Mat4f transform{mat4f_identity()};
 	std::vector<u8> blob;
 };
 

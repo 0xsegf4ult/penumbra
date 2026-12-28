@@ -2,12 +2,11 @@
 
 #include <penumbra/format/texture.hpp>
 #include <penumbra/gpu.hpp>
-#include <penumbra/math/utility.hpp>
-#include <penumbra/math/vector.hpp>
+#include <penumbra/math.h>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <ispc_texcomp.h>
 
@@ -95,15 +94,15 @@ struct InputRGBA8Unorm
 {
 	static constexpr u32 bpp = 4;
 
-	static vec4 sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
+	static Vec4f sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
 	{
 		const u8* p = pixels.data() + subres.byte_offset + (y * subres.width + x) * bpp;
-		return vec4{static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]), static_cast<float>(p[3])} * (1.0f / 255.0f);
+		return Vec4f{static_cast<f32>(p[0]), static_cast<f32>(p[1]), static_cast<f32>(p[2]), static_cast<f32>(p[3])} * (1.0f / 255.0f);
 	}
 
-	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, const vec4& value)
+	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, Vec4f value)
 	{
-		const vec4 clamped = vec4::clamp(vec4::round(value * 255.0f), vec4{0.0f}, vec4{255.0f});
+		const auto clamped = vec4f_clamp(vec4f_round(value * 255.0f), vec4f_zero(), Vec4f{255.0f, 255.0f, 255.0f, 255.0f});
 		u8* p = pixels.data() + subres.byte_offset + (y * subres.width + x) * bpp;
 		p[0] = static_cast<u8>(clamped.x);
 		p[1] = static_cast<u8>(clamped.y);
@@ -116,36 +115,36 @@ struct InputRGBA8Srgb
 {
 	static constexpr u32 bpp = 4;
 
-	static float gamma_to_linear(float v)
+	static f32 gamma_to_linear(f32 v)
 	{
 		if(v <= 0.04045f)
 			return v * (1.0f / 12.92f);
 		return std::pow((v + 0.055f) / (1.0f + 0.055f), 2.4f);
 	}
 
-	static float linear_to_gamma(float v)
+	static f32 linear_to_gamma(f32 v)
 	{
 		if(v <= 0.0031308f)
 			return 12.92f * v;
 		return (1.0f + 0.055f) * std::pow(v, 1.0f / 2.4f) - 0.055f;
 	}
 
-	static vec4 gamma_to_linear(const vec4& v)
+	static Vec4f gamma_to_linear(Vec4f v)
 	{
-		return vec4{gamma_to_linear(v.x), gamma_to_linear(v.y), gamma_to_linear(v.z), v.w};
+		return Vec4f{gamma_to_linear(v.x), gamma_to_linear(v.y), gamma_to_linear(v.z), v.w};
 	}
 
-	static vec4 linear_to_gamma(const vec4& v)
+	static Vec4f linear_to_gamma(Vec4f v)
 	{
-		return vec4{linear_to_gamma(v.x), linear_to_gamma(v.y), linear_to_gamma(v.z), v.w};
+		return Vec4f{linear_to_gamma(v.x), linear_to_gamma(v.y), linear_to_gamma(v.z), v.w};
 	}
 
-	static vec4 sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
+	static Vec4f sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
 	{
 		return gamma_to_linear(InputRGBA8Unorm::sample(pixels, subres, x, y));
 	}
 
-	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, const vec4& value)
+	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, Vec4f value)
 	{
 		InputRGBA8Unorm::write(pixels, subres, x, y, linear_to_gamma(value));
 	}
@@ -155,15 +154,15 @@ struct InputRG8Unorm
 {
 	static constexpr u32 bpp = 2;
 
-	static vec4 sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
+	static Vec4f sample(const std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y)
 	{
 		const u8* p = pixels.data() + subres.byte_offset + (y * subres.width + x) * bpp;
-		return vec4{static_cast<float>(p[0]), static_cast<float>(p[1]), 0.0f, 0.0f} * (1.0f / 255.0f);
+		return Vec4f{static_cast<f32>(p[0]), static_cast<f32>(p[1]), 0.0f, 0.0f} * (1.0f / 255.0f);
 	}
 
-	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, const vec4& value)
+	static void write(std::vector<u8>& pixels, const subres_info& subres, u32 x, u32 y, Vec4f value)
 	{
-		const vec4 clamped = vec4::clamp(vec4::round(value * 255.0f), vec4{0.0f}, vec4{255.0f});
+		const Vec4f clamped = vec4f_clamp(vec4f_round(value * 255.0f), vec4f_zero(), Vec4f{255.0f, 255.0f, 255.0f, 255.0f});
 		u8* p = pixels.data() + subres.byte_offset + (y * subres.width + x) * bpp;
 		p[0] = static_cast<u8>(clamped.x);
 		p[1] = static_cast<u8>(clamped.y);
@@ -178,42 +177,42 @@ void mipgen(std::vector<u8>& pixels, const std::vector<subres_info>& subres)
 		const auto& src = subres[level - 1];
 		const auto& dst = subres[level];
 
-		const float rescale_w = static_cast<float>(src.width) / static_cast<float>(dst.width);
-		const float rescale_h = static_cast<float>(src.height) / static_cast<float>(dst.height);
+		const f32 rescale_w = static_cast<f32>(src.width) / static_cast<f32>(dst.width);
+		const f32 rescale_h = static_cast<f32>(src.height) / static_cast<f32>(dst.height);
 
-		const int max_x = static_cast<int>(src.width) - 1;
-		const int max_y = static_cast<int>(src.height) - 1;
+		const s32 max_x = static_cast<s32>(src.width) - 1;
+		const s32 max_y = static_cast<s32>(src.height) - 1;
 
 		for(u32 y = 0; y < dst.height; y++)
 		{
-			const float coord_y = (static_cast<float>(y) + 0.5f) * rescale_h - 0.5f;
-			const float floor_y = std::floor(coord_y);
-			const float fy = coord_y - floor_y;
-			const int base_y = static_cast<int>(floor_y);
+			const f32 coord_y = (static_cast<f32>(y) + 0.5f) * rescale_h - 0.5f;
+			const f32 floor_y = std::floor(coord_y);
+			const f32 fy = coord_y - floor_y;
+			const s32 base_y = static_cast<s32>(floor_y);
 
 			for(u32 x = 0; x < dst.width; x++)
 			{
-				const float coord_x = (static_cast<float>(x) + 0.5f) * rescale_w - 0.5f;
-				const float floor_x = std::floor(coord_x);
-				const float fx = coord_x - floor_x;
-				const int base_x = static_cast<int>(floor_x);
+				const f32 coord_x = (static_cast<f32>(x) + 0.5f) * rescale_w - 0.5f;
+				const f32 floor_x = std::floor(coord_x);
+				const f32 fx = coord_x - floor_x;
+				const s32 base_x = static_cast<s32>(floor_x);
 
-				auto clamp_x = [max_x](int v) -> u32 { return static_cast<u32>(std::clamp(v, 0, max_x)); };
-				auto clamp_y = [max_y](int v) -> u32 { return static_cast<u32>(std::clamp(v, 0, max_y)); };
+				auto clamp_x = [max_x](s32 v) -> u32 { return static_cast<u32>(std::clamp(v, 0, max_x)); };
+				auto clamp_y = [max_y](s32 v) -> u32 { return static_cast<u32>(std::clamp(v, 0, max_y)); };
 
 				const u32 x0 = clamp_x(base_x);
 				const u32 x1 = clamp_x(base_x + 1);
 				const u32 y0 = clamp_y(base_y);
 				const u32 y1 = clamp_y(base_y + 1);
 
-				const vec4 v0 = Fmt::sample(pixels, src, x0, y0);
-				const vec4 v1 = Fmt::sample(pixels, src, x1, y0);
-				const vec4 v2 = Fmt::sample(pixels, src, x0, y1);
-				const vec4 v3 = Fmt::sample(pixels, src, x1, y1);
+				const Vec4f v0 = Fmt::sample(pixels, src, x0, y0);
+				const Vec4f v1 = Fmt::sample(pixels, src, x1, y0);
+				const Vec4f v2 = Fmt::sample(pixels, src, x0, y1);
+				const Vec4f v3 = Fmt::sample(pixels, src, x1, y1);
 
-				const vec4 top = mix(v0, v1, fx);
-				const vec4 bottom = mix(v2, v3, fx);
-				Fmt::write(pixels, dst, x, y, mix(top, bottom, fy));
+				const Vec4f top = vec4f_lerp(v0, v1, fx);
+				const Vec4f bottom = vec4f_lerp(v2, v3, fx);
+				Fmt::write(pixels, dst, x, y, vec4f_lerp(top, bottom, fy));
 			}
 		}
 	}
@@ -233,17 +232,17 @@ bool build_texture_resource_from_image(
 		return false;
 	}
 
-	int w = 0;
-	int h = 0;
-	int original_channels = 0;
-	if(!stbi_info_from_memory(file_bytes.data(), static_cast<int>(file_bytes.size()), &w, &h, &original_channels))
+	s32 w = 0;
+	s32 h = 0;
+	s32 original_channels = 0;
+	if(!stbi_info_from_memory(file_bytes.data(), static_cast<s32>(file_bytes.size()), &w, &h, &original_channels))
 	{
 		error = "failed to parse image header";
 		return false;
 	}
 
-	int decoded_channels = 0;
-	stbi_uc* decoded = stbi_load_from_memory(file_bytes.data(), static_cast<int>(file_bytes.size()), &w, &h, &decoded_channels, 4);
+	s32 decoded_channels = 0;
+	stbi_uc* decoded = stbi_load_from_memory(file_bytes.data(), static_cast<s32>(file_bytes.size()), &w, &h, &decoded_channels, 4);
 	if(!decoded || w <= 0 || h <= 0)
 	{
 		if(decoded)
@@ -254,7 +253,7 @@ bool build_texture_resource_from_image(
 
 	const std::span<const u8> pixels{
 		reinterpret_cast<const u8*>(decoded),
-		static_cast<size_t>(w) * static_cast<size_t>(h) * 4u
+		static_cast<usize>(w) * static_cast<usize>(h) * 4u
 	};
 
 	const bool ok = build_texture_resource_from_pixels(
@@ -285,7 +284,7 @@ bool build_texture_resource_from_pixels(
 		return false;
 	}
 
-	const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+	const usize pixel_count = static_cast<usize>(width) * static_cast<usize>(height);
 	if(pixel_count / width != height || rgba8_pixels.size() != pixel_count * 4u)
 	{
 		error = "pixel buffer size does not match texture dimensions";
@@ -337,8 +336,8 @@ bool build_texture_resource_from_pixels(
 	{
 		for(u32 x = 0; x < width; x++)
 		{
-			const u8* src = rgba8_pixels.data() + (static_cast<size_t>(y) * width + x) * 4;
-			u8* dst = src_pixels.data() + (static_cast<size_t>(y) * width + x) * bpp;
+			const u8* src = rgba8_pixels.data() + (static_cast<usize>(y) * width + x) * 4;
+			u8* dst = src_pixels.data() + (static_cast<usize>(y) * width + x) * bpp;
 			u32 out_channel = 0;
 
 			for(u32 c = 0; c < 4; c++)
@@ -400,13 +399,13 @@ bool build_texture_resource_from_pixels(
 		}
 		else
 		{
-			padded.assign(static_cast<size_t>(pw) * ph * bpp, 0);
+			padded.assign(static_cast<usize>(pw) * ph * bpp, 0);
 			for(u32 y = 0; y < src.height; y++)
 			{
 				memcpy(
-					padded.data() + static_cast<size_t>(y) * pw * bpp,
-					src_pixels.data() + src.byte_offset + static_cast<size_t>(y) * src.width * bpp,
-					static_cast<size_t>(src.width) * bpp);
+					padded.data() + static_cast<usize>(y) * pw * bpp,
+					src_pixels.data() + src.byte_offset + static_cast<usize>(y) * src.width * bpp,
+					static_cast<usize>(src.width) * bpp);
 			}
 			surface.ptr = padded.data();
 		}

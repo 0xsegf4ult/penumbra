@@ -2,7 +2,7 @@
 #include <penumbra/gpu.hpp>
 #include <penumbra/panic.hpp>
 #include <penumbra/vfs.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <array>
 #include <cstring>

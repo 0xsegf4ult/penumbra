@@ -1,14 +1,12 @@
 #include <renderer/bloom.hpp>
 #include <renderer/timing.hpp>
-#include <penumbra/math/vector.hpp>
+#include <penumbra/base.h>
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/types.hpp>
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 
 namespace penumbra
 {
@@ -30,14 +28,14 @@ void renderer_bloom_cleanup(render_bloom_data& data)
 	gpu_destroy_pipeline(bloom_hdrfilter_cs);
 }
 
-void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer cmd, uvec2 resolution)
+void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer cmd, GPUExtent2D resolution)
 {
 	data.resolution = resolution;
 	data.bloom_mips = std::min(5u, u32(std::log2(std::max(data.resolution.x, data.resolution.y))));
 
 	data.tmp_quarter_rt_tex = gpu_create_texture
 	({
-		.dim = uvec3{data.resolution, 1u},
+		.dim = GPUExtent3D{data.resolution.x, data.resolution.y, 1u},
 		.mip_count = data.bloom_mips,
 		.format = GPU_FORMAT_B10GR11_UFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
@@ -58,7 +56,7 @@ void renderer_bloom_init_rendertarget(render_bloom_data& data, GPUCommandBuffer 
 
 	data.bloombuffer_tex = gpu_create_texture
 	({
-		.dim = uvec3{data.resolution, 1u},
+		.dim = {data.resolution, 1u},
 		.mip_count = data.bloom_mips,
 		.format = GPU_FORMAT_B10GR11_UFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE
@@ -104,13 +102,13 @@ void renderer_bloom_process(render_bloom_data& data, GPUCommandBuffer cmd, GPUTe
 	{
 		u32 input;
 		u32 output;
-		vec2 inv_res;
-		float threshold;
-		float max_value;
+		Vec2f inv_res;
+		f32 threshold;
+		f32 max_value;
 	} bhdr_data;
 	bhdr_data.input = input.handle;
        	bhdr_data.output = data.bloombuffer_rw[0].handle;
-	bhdr_data.inv_res = vec2{1.0f / float(data.resolution.x), 1.0f / float(data.resolution.y)};
+	bhdr_data.inv_res = {1.0f / f32(data.resolution.x), 1.0f / f32(data.resolution.y)};
 	bhdr_data.threshold = 1.0f;
 	bhdr_data.max_value = 10.0f;
 
@@ -122,10 +120,10 @@ void renderer_bloom_process(render_bloom_data& data, GPUCommandBuffer cmd, GPUTe
 	{
 		u32 input;
 		u32 output;
-		uvec2 res;
-		vec2 inv_res;
-		vec2 direction;
-		int level;
+		GPUExtent2D res;
+		Vec2f inv_res;
+		Vec2f direction;
+		s32 level;
 	} bf_data;
 	bf_data.res = data.resolution;
 	bf_data.inv_res = bhdr_data.inv_res;

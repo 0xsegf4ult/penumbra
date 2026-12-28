@@ -1,7 +1,8 @@
 #pragma once
 
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 #include <penumbra/input_keys.hpp>
-#include <penumbra/types.hpp>
 #include <penumbra/window.hpp>
 
 #include <functional>
@@ -46,8 +47,8 @@ struct input_event_t
 
 		struct
 		{
-			vec2 pos;
-			vec2 delta;
+			Vec2f pos;
+			Vec2f delta;
 		} mouse_motion;
 
 		struct
@@ -57,7 +58,7 @@ struct input_event_t
 
 		struct
 		{
-			vec2 delta;
+			Vec2f delta;
 		} mouse_wheel;
 	};
 };
@@ -70,7 +71,7 @@ bool input_text_input_active();
 bool input_start_text_input();
 bool input_stop_text_input();
 void input_set_mouse_capture(bool state);
-vec2 input_get_mouse_pos();
-vec2 input_get_mouse_delta();
+Vec2f input_get_mouse_pos();
+Vec2f input_get_mouse_delta();
 
 }

@@ -1,8 +1,8 @@
 #include <penumbra/window.hpp>
 #include <penumbra/input.hpp>
 #include <penumbra/panic.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -51,7 +51,7 @@ void wm_message_box(const char* title, const char* message, WM_MSGBOX_TYPE type)
 	SDL_ShowSimpleMessageBox(flags, title, message, nullptr);
 }
 
-window_t wm_create_window(const char* title, uvec2 wnd_size)
+window_t wm_create_window(const char* title, Vec2u wnd_size)
 {
 	SDL_Window* wnd = SDL_CreateWindow(title, wnd_size.w, wnd_size.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
 
@@ -95,7 +95,7 @@ bool wm_requested_close()
 	return wants_quit;
 }
 
-uvec2 wm_get_size(window_t window)
+Vec2u wm_get_size(window_t window)
 {
 	ZoneScoped;
 

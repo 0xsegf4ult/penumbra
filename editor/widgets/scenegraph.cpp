@@ -1,13 +1,12 @@
 #include <widgets/scenegraph.hpp>
 #include <widgets/widget.hpp>
 #include <world/state.hpp>
-#include <world/prefab.hpp>
 #include <world/manifest.hpp>
-#include <world/components/terrain.hpp>
+//#include <world/components/terrain.hpp>
 
 #include <penumbra/ecs.hpp>
 #include <penumbra/ui.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
@@ -41,13 +40,14 @@ void ScenegraphView::on_draw()
 			add_entity_as_child(world->entities, (world->selected_entity != ecs::null) ? world->selected_entity : world->root, ent);
 		}
 
+		/*
 		if(ImGui::MenuItem("Terrain"))
 		{
 			auto parent = (world->selected_entity != ecs::null) ? world->selected_entity : world->root;
 			auto ent = world->spawn("terrain");
 			add_entity_as_child(world->entities, parent, ent);
 			world->entities.emplace<terrain_component>(ent, terrain_desc{}, get_entity_world_matrix(world->entities, ent));
-		}
+		}*/
 
 		ImGui::EndPopup();
 	}

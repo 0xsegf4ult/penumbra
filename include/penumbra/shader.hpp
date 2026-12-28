@@ -1,7 +1,7 @@
 #pragma once
 
+#include <penumbra/base.h>
 #include <penumbra/vfs.hpp>
-#include <penumbra/types.hpp>
 
 #include <array>
 #include <expected>

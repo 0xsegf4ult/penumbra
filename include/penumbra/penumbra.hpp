@@ -2,6 +2,7 @@
 
 #include <penumbra/array_proxy.hpp>
 #include <penumbra/audio.hpp>
+#include <penumbra/base.h>
 #include <penumbra/config.hpp>
 #include <penumbra/cmd.hpp>
 #include <penumbra/cvar.hpp>
@@ -10,14 +11,13 @@
 #include <penumbra/hash.hpp>
 #include <penumbra/input.hpp>
 #include <penumbra/input_keys.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/math.hpp>
+#include <penumbra/log.h>
+#include <penumbra/math.h>
 #include <penumbra/panic.hpp>
 #include <penumbra/physics.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/types.hpp>
 #include <penumbra/ui.hpp>
 #include <penumbra/vfs.hpp>
 #include <penumbra/window.hpp>

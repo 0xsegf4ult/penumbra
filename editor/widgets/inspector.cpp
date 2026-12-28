@@ -6,18 +6,18 @@
 #include <world/components/render.hpp>
 #include <world/components/physics.hpp>
 
-#include <penumbra/math/transform.hpp>
+#include <penumbra/transform.h>
 #include <penumbra/anim.hpp>
 #include <penumbra/ecs.hpp>
 #include <penumbra/physics.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/ui.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
 
-static bool inspect_float(const char* title, float& flt, vec2 range = vec2{0.0f})
+static bool inspect_float(const char* title, f32& flt, Vec2f range = Vec2f{0.0f, 0.0f})
 {
 	ImGui::PushID(title);
 
@@ -37,7 +37,7 @@ static bool inspect_float(const char* title, float& flt, vec2 range = vec2{0.0f}
 	return dirty;
 }
 
-static bool inspect_vec3(const char* title, vec3& vector, bool is_unit = false)
+static bool inspect_vec3(const char* title, Vec3f& vector, bool is_unit = false)
 {
 	ImGui::PushID(title);
 
@@ -57,7 +57,7 @@ static bool inspect_vec3(const char* title, vec3& vector, bool is_unit = false)
 	return dirty;
 }
 
-static bool inspect_quat(const char* title, Quaternion& quat)
+static bool inspect_quat(const char* title, Quatf& quat)
 {
 	ImGui::PushID(title);
 
@@ -85,8 +85,8 @@ static bool inspect_transform(Transform& transform)
 	bool dirty = false;
 	if(ImGui::CollapsingHeader("Transform", flags))
 	{
-		dirty |= inspect_vec3("Translation", transform.translation);
-		dirty |= inspect_quat("Rotation", transform.rotation);
+		dirty |= inspect_vec3("Translation", transform.pos);
+		dirty |= inspect_quat("Rotation", transform.rot);
 		dirty |= inspect_vec3("Scale", transform.scale);
 	}
 	ImGui::PopStyleVar();
@@ -353,17 +353,17 @@ void Inspector::on_draw()
 		
 		if(!has_collider && ImGui::Selectable("Sphere collider"))
 		{
-			scol = &graph.emplace<sphere_collider_component>(world->selected_entity, physicsSphere{vec3{0.0f}, 1.0f});
+			scol = &graph.emplace<sphere_collider_component>(world->selected_entity, physicsSphere{vec3f_zero(), 1.0f});
 		}
 
 		if(!has_collider && ImGui::Selectable("Capsule collider"))
 		{
-			ccol = &graph.emplace<capsule_collider_component>(world->selected_entity, physicsCapsule{vec3{0.0f, 0.25f, 0.0f}, vec3{0.0f, -0.25f, 0.0f}, 0.5f});
+			ccol = &graph.emplace<capsule_collider_component>(world->selected_entity, physicsCapsule{Vec3f{0.0f, 0.25f, 0.0f}, Vec3f{0.0f, -0.25f, 0.0f}, 0.5f});
 		}
 
 		if(!has_collider && ImGui::Selectable("Box collider"))
 		{
-			bcol = &graph.emplace<box_collider_component>(world->selected_entity, vec3{0.5f});
+			bcol = &graph.emplace<box_collider_component>(world->selected_entity, Vec3f{0.5f, 0.5f, 0.5f});
 		}
 
 

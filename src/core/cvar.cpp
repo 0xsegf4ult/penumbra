@@ -1,7 +1,8 @@
 #include <penumbra/cvar.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <string_view>
 #include <charconv>
+#include <cstring>
 
 namespace penumbra
 {

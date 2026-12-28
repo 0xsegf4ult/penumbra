@@ -1,7 +1,7 @@
 #pragma once
 
 #include <penumbra/physics.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
@@ -24,7 +24,7 @@ struct capsule_collider_component
 
 struct box_collider_component
 {
-	vec3 half_size;
+	Vec3f half_size;
 };
 
 }

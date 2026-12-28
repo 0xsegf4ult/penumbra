@@ -4,11 +4,12 @@
 #include <penumbra/asset_baker/material.hpp>
 #include <penumbra/asset_baker/texture.hpp>
 
-#include <penumbra/math/transform.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
+#include <penumbra/transform.h>
 
 #include <fastgltf/core.hpp>
 #include <fastgltf/tools.hpp>
@@ -32,13 +33,13 @@
 using std::memcpy;
 
 template<>
-struct fastgltf::ElementTraits<penumbra::vec2> : fastgltf::ElementTraitsBase<penumbra::vec2, fastgltf::AccessorType::Vec2, float> {};
+struct fastgltf::ElementTraits<Vec2f> : fastgltf::ElementTraitsBase<Vec2f, fastgltf::AccessorType::Vec2, float> {};
 
 template<>
-struct fastgltf::ElementTraits<penumbra::vec3> : fastgltf::ElementTraitsBase<penumbra::vec3, fastgltf::AccessorType::Vec3, float> {};
+struct fastgltf::ElementTraits<Vec3f> : fastgltf::ElementTraitsBase<Vec3f, fastgltf::AccessorType::Vec3, float> {};
 
 template<>
-struct fastgltf::ElementTraits<penumbra::vec4> : fastgltf::ElementTraitsBase<penumbra::vec4, fastgltf::AccessorType::Vec4, float> {};
+struct fastgltf::ElementTraits<Vec4f> : fastgltf::ElementTraitsBase<Vec4f, fastgltf::AccessorType::Vec4, float> {};
 
 namespace penumbra::world_import
 {
@@ -53,7 +54,7 @@ std::string pmr_to_string(const auto& str)
 
 float ior_to_reflectivity(float ior)
 {
-	const float ref_pct = ((ior - 1.0f) * (ior - 1.0f)) / ((ior + 1.0f) * (ior + 1.0f));
+	const f32 ref_pct = ((ior - 1.0f) * (ior - 1.0f)) / ((ior + 1.0f) * (ior + 1.0f));
 	return std::sqrt(ref_pct / 0.16f);
 }
 
@@ -61,7 +62,7 @@ struct imported_mesh
 {
 	std::string geometry_path;
 	std::string material_path;
-	mat4 transform;
+	Mat4f transform;
 };
 
 struct converter_context
@@ -93,7 +94,7 @@ bool copy_file_bytes(const std::filesystem::path& path, std::vector<u8>& out, st
 		return false;
 	}
 
-	out.resize(static_cast<size_t>(size));
+	out.resize(static_cast<usize>(size));
 	in.seekg(0);
 	if(size > 0 && !in.read(reinterpret_cast<char*>(out.data()), size))
 	{
@@ -104,7 +105,7 @@ bool copy_file_bytes(const std::filesystem::path& path, std::vector<u8>& out, st
 	return true;
 }
 
-bool copy_file_slice(const std::filesystem::path& path, u64 offset, size_t length, std::vector<u8>& out, std::string& error)
+bool copy_file_slice(const std::filesystem::path& path, u64 offset, usize length, std::vector<u8>& out, std::string& error)
 {
 	std::ifstream in(path, std::ios::binary);
 	if(!in)
@@ -131,7 +132,7 @@ void copy_byte_span(std::span<const std::byte> bytes, std::vector<u8>& out)
 		memcpy(out.data(), bytes.data(), bytes.size());
 }
 
-bool read_image_buffer_view(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t buffer_view_index, std::vector<u8>& out, std::string& error)
+bool read_image_buffer_view(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, usize buffer_view_index, std::vector<u8>& out, std::string& error)
 {
 	if(buffer_view_index >= asset.bufferViews.size())
 	{
@@ -203,7 +204,7 @@ bool read_image_buffer_view(const fastgltf::Asset& asset, const std::filesystem:
 	return handled;
 }
 
-bool load_image_bytes(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, size_t image_index, std::vector<u8>& out, std::string& error)
+bool load_image_bytes(const fastgltf::Asset& asset, const std::filesystem::path& base_dir, usize image_index, std::vector<u8>& out, std::string& error)
 {
 	if(image_index >= asset.images.size())
 	{
@@ -256,7 +257,7 @@ bool load_image_bytes(const fastgltf::Asset& asset, const std::filesystem::path&
 
 std::string resolve_texture(
 	converter_context& ctx,
-	size_t material_index,
+	usize material_index,
 	const fastgltf::TextureInfo* info,
 	asset_baker::texture_kind kind)
 {
@@ -278,7 +279,7 @@ std::string resolve_texture(
 		return {};
 	}
 
-	const size_t image_index = texture.imageIndex.value();
+	const usize image_index = texture.imageIndex.value();
 	const u64 cache_key = (static_cast<u64>(image_index) << 8) | static_cast<u64>(std::to_underlying(kind));
 
 	if(auto it = ctx.texture_cache.find(cache_key); it != ctx.texture_cache.end())
@@ -323,7 +324,7 @@ std::string resolve_texture(
 	return stored.rel_path;
 }
 
-std::string resolve_material(converter_context& ctx, size_t material_index)
+std::string resolve_material(converter_context& ctx, usize material_index)
 {
 	auto& gltf = ctx.asset;
 
@@ -380,7 +381,7 @@ std::string resolve_material(converter_context& ctx, size_t material_index)
 	const std::string emissive_dep = emissive_path.empty() ? std::string{} : asset_baker::relative_ref("materials", emissive_path);
 
 	asset_baker::material_desc desc;
-	desc.albedo = vec4{
+	desc.albedo = {
 		material.pbrData.baseColorFactor.x(),
 		material.pbrData.baseColorFactor.y(),
 		material.pbrData.baseColorFactor.z(),
@@ -390,7 +391,7 @@ std::string resolve_material(converter_context& ctx, size_t material_index)
 	desc.normal = material.normalTexture.has_value() ? material.normalTexture.value().scale : 1.0f;
 	desc.reflectivity = ior_to_reflectivity(material.ior);
 	desc.alpha_cutoff = material.alphaCutoff;
-	desc.emissive = vec3{
+	desc.emissive = {
 		material.emissiveFactor.x() * material.emissiveStrength,
 		material.emissiveFactor.y() * material.emissiveStrength,
 		material.emissiveFactor.z() * material.emissiveStrength};
@@ -451,7 +452,7 @@ bool extract_geometry(
 	vertices.resize(pos_accessor.count);
 	std::memset(vertices.data(), 0, vertices.size() * sizeof(asset_baker::geometry_vertex));
 
-	fastgltf::iterateAccessorWithIndex<vec3>(asset, pos_accessor, [&vertices](vec3 data, size_t idx)
+	fastgltf::iterateAccessorWithIndex<Vec3f>(asset, pos_accessor, [&vertices](Vec3f data, usize idx)
 	{
 		vertices[idx].pos = data;
 	});
@@ -460,7 +461,7 @@ bool extract_geometry(
 	if(uv_attr != prim.attributes.end())
 	{
 		auto& uv_accessor = asset.accessors[uv_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec2>(asset, uv_accessor, [&vertices](vec2 data, size_t idx)
+		fastgltf::iterateAccessorWithIndex<Vec2f>(asset, uv_accessor, [&vertices](Vec2f data, usize idx)
 		{
 			vertices[idx].uv = data;
 		});
@@ -470,7 +471,7 @@ bool extract_geometry(
 	if(nrm_attr != prim.attributes.end())
 	{
 		auto& nrm_accessor = asset.accessors[nrm_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec3>(asset, nrm_accessor, [&vertices](vec3 data, size_t idx)
+		fastgltf::iterateAccessorWithIndex<Vec3f>(asset, nrm_accessor, [&vertices](Vec3f data, usize idx)
 		{
 			vertices[idx].nrm = data;
 		});
@@ -480,7 +481,7 @@ bool extract_geometry(
 	if(tan_attr != prim.attributes.end())
 	{
 		auto& tan_accessor = asset.accessors[tan_attr->accessorIndex];
-		fastgltf::iterateAccessorWithIndex<vec4>(asset, tan_accessor, [&vertices](vec4 data, size_t idx)
+		fastgltf::iterateAccessorWithIndex<Vec4f>(asset, tan_accessor, [&vertices](Vec4f data, usize idx)
 		{
 			vertices[idx].tan = data;
 		});
@@ -517,7 +518,7 @@ bool extract_geometry(
 	return true;
 }
 
-std::string resolve_geometry(converter_context& ctx, size_t mesh_index, size_t prim_index, std::string_view base_name)
+std::string resolve_geometry(converter_context& ctx, usize mesh_index, usize prim_index, std::string_view base_name)
 {
 	const u64 cache_key = (static_cast<u64>(mesh_index) << 32) | static_cast<u64>(prim_index);
 
@@ -559,7 +560,7 @@ std::string resolve_geometry(converter_context& ctx, size_t mesh_index, size_t p
 	return stored.rel_path;
 }
 
-void process_node(converter_context& ctx, size_t node_index, const mat4& parent_world)
+void process_node(converter_context& ctx, usize node_index, const Mat4f& parent_world)
 {
 	auto& gltf = ctx.asset;
 
@@ -568,17 +569,17 @@ void process_node(converter_context& ctx, size_t node_index, const mat4& parent_
 
 	auto& node = gltf.nodes[node_index];
 
-	mat4 world = parent_world;
+	Mat4f world = parent_world;
 
 	if(auto* trs = std::get_if<fastgltf::TRS>(&node.transform))
 	{
 		Transform local
 		{
-			vec3{trs->translation.x(), trs->translation.y(), trs->translation.z()},
-			Quaternion{trs->rotation.x(), trs->rotation.y(), trs->rotation.z(), trs->rotation.w()},
-			vec3{trs->scale.x(), trs->scale.y(), trs->scale.z()}
+			.pos = {trs->translation.x(), trs->translation.y(), trs->translation.z()},
+			.rot = {trs->rotation.x(), trs->rotation.y(), trs->rotation.z(), trs->rotation.w()},
+			.scale = {trs->scale.x(), trs->scale.y(), trs->scale.z()}
 		};
-		world = local.as_matrix() * parent_world;
+		world = mat4f_mul(parent_world, transform_to_mat4f(local));
 	}
 	else
 	{
@@ -719,7 +720,7 @@ int main(int argc, char** argv)
 	};
 
 	for(size_t node_index : asset.scenes[default_scene].nodeIndices)
-		process_node(ctx, node_index, mat4::identity());
+		process_node(ctx, node_index, mat4f_identity());
 
 	if(store.failed())
 		return 1;

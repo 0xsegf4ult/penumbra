@@ -3,12 +3,12 @@
 #include <penumbra/shader.hpp>
 #include <penumbra/panic.hpp>
 #include <penumbra/window.hpp>
-#include <penumbra/math/vector.hpp>
+#include <penumbra/math.h>
 #include <penumbra/ui.hpp>
 #include <penumbra/cvar.hpp>
 #include <penumbra/config.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 #include <renderer/bloom.hpp>
 #include <renderer/brdf.hpp>
 #include <renderer/resource.hpp>
@@ -39,7 +39,7 @@ struct renderer_context_t
 	GPUCommandAllocator utility_alloc{0u};
 	u64 utility_timeline{0u};
 
-	int frame_index;
+	s32 frame_index;
 	u32 frame_counter{0};
 
 	GPUSemaphore swapchain_acquire[config::renderer_frames_in_flight];
@@ -47,10 +47,10 @@ struct renderer_context_t
 
 	GPUTexture cur_swapchain;
 
-	uvec2 last_render_resolution{800u, 600u};
-	uvec2 render_resolution{800u, 600u};
+	GPUExtent2D last_render_resolution{800u, 600u};
+	GPUExtent2D render_resolution{800u, 600u};
 	GPUTexture output_rt{0u};
-	int tonemapper{1};
+	s32 tonemapper{1};
 	GPUPipeline hdr_compose_pso;
 
 	render_environment_data env;
@@ -157,7 +157,7 @@ static void renderer_init_rendertargets()
 
 	renderer->depthbuffer_tex = gpu_create_texture
 	({
-		.dim = uvec3{renderer->render_resolution, 1u},
+		.dim = {renderer->render_resolution.x, renderer->render_resolution.y, 1u},
 		.format = GPU_FORMAT_D32_SFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_DEPTH_STENCIL_ATTACHMENT
 	});
@@ -167,7 +167,7 @@ static void renderer_init_rendertargets()
 
 	renderer->hdrbuffer_tex = gpu_create_texture
 	({
-		.dim = uvec3{renderer->render_resolution, 1u},
+		.dim = {renderer->render_resolution.x, renderer->render_resolution.y, 1u},
 		.format = GPU_FORMAT_B10GR11_UFLOAT,
 		.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_STORAGE | GPU_TEXTURE_COLOR_ATTACHMENT
 	});
@@ -271,7 +271,7 @@ void renderer_init(window_t wnd)
 
 	auto& gpu_props = gpu_get_properties();
 	if(!gpu_props.mesh_shader_support)
-		log::warn("renderer: mesh shaders not supported, using legacy path");
+		log_warn("renderer: mesh shaders not supported, using legacy path");
 
 	renderer_world_init();
 	renderer_create_view({.is_shadow = false});
@@ -402,20 +402,20 @@ static void renderer_prepare_visbuffer()
 {
 	ZoneScoped;
 
-	vec2 f_res{static_cast<float>(renderer->render_resolution.x), static_cast<float>(renderer->render_resolution.y)};
+	Vec2f f_res{static_cast<f32>(renderer->render_resolution.x), static_cast<f32>(renderer->render_resolution.y)};
 
 	auto* vbconst = reinterpret_cast<visbuffer_cbuffer*>(gpu_map_memory(renderer->visbuffer.cbuffer[renderer->frame_index]));
 	vbconst->res = f_res;
-	vbconst->inv_res = vec2{1.0f / f_res.x, 1.0f / f_res.y};
-	vbconst->light_direction = vec4{renderer->env.light_direction, 0.0f};
-	vbconst->light_color = vec4{renderer->env.light_color * renderer->env.light_intensity, 0.0f};
+	vbconst->inv_res = Vec2f{1.0f / f_res.x, 1.0f / f_res.y};
+	vbconst->light_direction = Vec4f{renderer->env.light_direction, 0.0f};
+	vbconst->light_color = Vec4f{renderer->env.light_color * renderer->env.light_intensity, 0.0f};
 	vbconst->ambient_factor = renderer->env.ambient_intensity;
 	vbconst->env_sky_handle = renderer->env.envmap.sky.handle;
 	vbconst->env_irradiance_handle = renderer->env.envmap.irradiance.handle;
 	vbconst->env_prefiltered_handle = renderer->env.envmap.prefiltered.handle;
 	vbconst->csm_cbias = renderer->shadow_data.csm_cbias;
 	vbconst->csm_nbias = renderer->shadow_data.csm_nbias;
-	vbconst->csm_scale = 1.0f / float(CSM_DIM);
+	vbconst->csm_scale = 1.0f / f32(CSM_DIM);
 	vbconst->csm_pcf_radius = renderer->shadow_data.csm_pcf_radius;
 	
 	for(int i = 0; i < 3; i++)
@@ -431,14 +431,14 @@ static void renderer_prepare_visbuffer()
 		}
 	}
 
-	vbconst->smap_data = gpu_host_to_device_pointer(renderer->shadow_data.smap_transforms) + (512 * renderer->frame_index * sizeof(mat4));
+	vbconst->smap_data = gpu_host_to_device_pointer(renderer->shadow_data.smap_transforms) + (512 * renderer->frame_index * sizeof(Mat4f));
 	vbconst->point_light_count = 0;
 	vbconst->spot_light_count = 0;
-	vbconst->cluster_sizes = vec4
+	vbconst->cluster_sizes = Vec4f
 	{
-		std::ceilf(float(renderer->render_resolution.x) / 16.0f),
-		std::ceilf(float(renderer->render_resolution.y) / 8.0f),
-		float(renderer->shadow_data.csm_debug),
+		std::ceilf(f32(renderer->render_resolution.x) / 16.0f),
+		std::ceilf(f32(renderer->render_resolution.y) / 8.0f),
+		f32(renderer->shadow_data.csm_debug),
 		0.0f
 	};
 }
@@ -473,7 +473,7 @@ struct HDRComposeData
 {
 	u32 hdrbuffer_handle;
 	u32 bloombuffer_handle;
-	int tonemapper;
+	s32 tonemapper;
 };
 
 static void renderer_hdr_compose(GPUCommandBuffer cmd)
@@ -610,12 +610,12 @@ const render_gpu_timings& renderer_gpu_timings()
 	return renderer->timings;
 }
 
-uvec2 renderer_get_render_resolution()
+GPUExtent2D renderer_get_render_resolution()
 {
 	return renderer->render_resolution;
 }
 
-void renderer_update_render_resolution(uvec2 res)
+void renderer_update_render_resolution(GPUExtent2D res)
 {
 	renderer->render_resolution = res;
 }
@@ -630,11 +630,11 @@ void renderer_update_camera(const render_camera_data& data)
 	ZoneScoped;
 
 	auto* vbconst = reinterpret_cast<visbuffer_cbuffer*>(gpu_map_memory(renderer->visbuffer.cbuffer[renderer->frame_index]));
-	vbconst->camera = data.view * data.proj;
+	vbconst->camera = mat4f_mul(data.proj, data.view);
 	vbconst->view = data.view;
-	vbconst->inv_proj = mat4::inverse(data.proj);
-	vbconst->inv_view = mat4::inverse(data.view);
-	vbconst->cam_pos = vec4{data.position, 1.0f};
+	vbconst->inv_proj = mat4f_inverse(data.proj);
+	vbconst->inv_view = mat4f_inverse(data.view);
+	vbconst->cam_pos = Vec4f{data.position.x, data.position.y, data.position.z, 1.0f};
 	vbconst->exposure = data.exposure;
 	vbconst->cluster_scale = 24.0f / std::log2f(data.zfar / data.znear);
 	vbconst->cluster_bias = -(24.0f * std::log2f(data.znear) / std::log2f(data.zfar / data.znear));
@@ -648,7 +648,7 @@ void renderer_update_camera(const render_camera_data& data)
 void renderer_update_environment(const render_environment_data& data)
 {
 	renderer->env = data;
-	renderer->env.light_direction = vec3::normalize(renderer->env.light_direction);
+	renderer->env.light_direction = vec3f_normalize(renderer->env.light_direction);
 }
 
 void renderer_hook_visbuffer(const visbuffer_hook& hook)

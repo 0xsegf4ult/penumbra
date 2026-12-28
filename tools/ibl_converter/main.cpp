@@ -1,12 +1,11 @@
 #include <penumbra/asset_baker/texture.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
 #include <penumbra/format/texture.hpp>
 #include <penumbra/renderer_material.hpp>
 #include <penumbra/gpu.hpp>
-#include <penumbra/math/vector.hpp>
-#include <penumbra/math/utility.hpp>
+#include <penumbra/math.h>
 
 #include <stb_image.h>
 
@@ -26,70 +25,68 @@ namespace fs = std::filesystem;
 
 namespace penumbra
 {
-	constexpr float PI = 3.14159265358979323846f;
-
-	vec3 cubemap_face_dir(int face, float u, float v)
+	Vec3f cubemap_face_dir(s32 face, f32 u, f32 v)
 	{
 		switch(face)
 		{
-			case 0: return vec3::normalize(vec3{ 1.0f,   -v,   -u}); // +X
-			case 1: return vec3::normalize(vec3{-1.0f,   -v,    u}); // -X
-			case 2: return vec3::normalize(vec3{   u, 1.0f,    v}); // +Y
-			case 3: return vec3::normalize(vec3{   u,-1.0f,   -v}); // -Y
-			case 4: return vec3::normalize(vec3{   u,   -v,  1.0f}); // +Z
-			case 5: return vec3::normalize(vec3{  -u,   -v, -1.0f}); // -Z
+			case 0: return vec3f_normalize(Vec3f{ 1.0f,   -v,   -u}); // +X
+			case 1: return vec3f_normalize(Vec3f{-1.0f,   -v,    u}); // -X
+			case 2: return vec3f_normalize(Vec3f{   u, 1.0f,    v}); // +Y
+			case 3: return vec3f_normalize(Vec3f{   u,-1.0f,   -v}); // -Y
+			case 4: return vec3f_normalize(Vec3f{   u,   -v,  1.0f}); // +Z
+			case 5: return vec3f_normalize(Vec3f{  -u,   -v, -1.0f}); // -Z
 		}
-		return vec3{0.0f, 0.0f, 1.0f};
+		return Vec3f{0.0f, 0.0f, 1.0f};
 	}
 
-	vec3 sample_equirectangular(const float* hdr_data, int width, int height, const vec3& dir)
+	Vec3f sample_equirectangular(const float* hdr_data, int width, int height, Vec3f dir)
 	{
-		float phi = std::atan2(dir.z, dir.x);
-		float theta = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
+		f32 phi = std::atan2(dir.z, dir.x);
+		f32 theta = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
 
-		float u = (phi + PI) / (2.0f * PI);
-		float v = (theta + PI * 0.5f) / PI;
+		f32 u = (phi + PI) / (2.0f * PI);
+		f32 v = (theta + PI * 0.5f) / PI;
 		v = 1.0f - v; // invert v for stbi top-left origin
 
-		int x = std::clamp(static_cast<int>(u * width), 0, width - 1);
-		int y = std::clamp(static_cast<int>(v * height), 0, height - 1);
+		s32 x = std::clamp(static_cast<s32>(u * width), 0, width - 1);
+		s32 y = std::clamp(static_cast<s32>(v * height), 0, height - 1);
 
-		int idx = (y * width + x) * 4;
-		return vec3{hdr_data[idx], hdr_data[idx + 1], hdr_data[idx + 2]};
+		s32 idx = (y * width + x) * 4;
+		return Vec3f{hdr_data[idx], hdr_data[idx + 1], hdr_data[idx + 2]};
 	}
 
-	vec2 hammersley(uint32_t i, uint32_t N)
+	Vec2f hammersley(u32 i, u32 N)
 	{
-		uint32_t bits = i;
+		u32 bits = i;
 		bits = (bits << 16u) | (bits >> 16u);
 		bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
 		bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
 		bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
 		bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
-		float rdi = static_cast<float>(bits) * 2.3283064365386963e-10f;
-		return vec2{static_cast<float>(i) / static_cast<float>(N), rdi};
+		f32 rdi = static_cast<f32>(bits) * 2.3283064365386963e-10f;
+		return Vec2f{static_cast<f32>(i) / static_cast<f32>(N), rdi};
 	}
 
-	vec3 importance_sample_ggx(vec2 Xi, float roughness, const vec3& normal)
+	Vec3f importance_sample_ggx(Vec2f Xi, f32 roughness, Vec3f normal)
 	{
-		float a = roughness * roughness;
-		float phi = 2.0f * PI * Xi.x;
-		float cosTheta = std::sqrt((1.0f - Xi.y) / (1.0f + (a * a - 1.0f) * Xi.y));
-		float sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+		f32 a = roughness * roughness;
+		f32 phi = 2.0f * PI * Xi.x;
+		f32 cosTheta = std::sqrt((1.0f - Xi.y) / (1.0f + (a * a - 1.0f) * Xi.y));
+		f32 sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
 
-		vec3 h;
+		Vec3f h;
 		h.x = sinTheta * std::cos(phi);
 		h.y = sinTheta * std::sin(phi);
 		h.z = cosTheta;
 
-		vec3 up = std::abs(normal.z) < 0.999f ? vec3{0.0f, 0.0f, 1.0f} : vec3{1.0f, 0.0f, 0.0f};
-		vec3 tangentX = vec3::normalize(vec3::cross(up, normal));
-		vec3 tangentY = vec3::cross(normal, tangentX);
+		Vec3f up = std::abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
+		Vec3f tangentX = vec3f_normalize(vec3f_cross(up, normal));
+		Vec3f tangentY = vec3f_cross(normal, tangentX);
 
-		return vec3::normalize(tangentX * h.x + tangentY * h.y + normal * h.z);
+		return vec3f_normalize(tangentX * h.x + tangentY * h.y + normal * h.z);
 	}
 
-	static u16 float_to_half(float value) 
+	static u16 float_to_half(f32 value) 
 	{
 	    	if (!(value > 0.0f)) return 0x0000; // catches NaN and <= 0.0f
 	    	if (value >= 65504.0f) return 0x7BFF; // max finite positive FP16
@@ -148,7 +145,7 @@ int main(int argc, char* argv[])
 	std::string prefix = (argc > 2) ? argv[2] : p.stem().string();
 
 	int width, height, channels;
-	float* hdr_data = stbi_loadf(hdr_path.c_str(), &width, &height, &channels, 4);
+	f32* hdr_data = stbi_loadf(hdr_path.c_str(), &width, &height, &channels, 4);
 	if(!hdr_data)
 	{
 		std::cerr << "Failed to load HDR image: " << hdr_path << std::endl;
@@ -208,12 +205,12 @@ int main(int argc, char* argv[])
 			std::vector<u16> face_floats(cur_res * cur_res * 4);
 			for(u32 y = 0; y < cur_res; y++)
 			{
-				float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(cur_res) * 2.0f - 1.0f;
+				f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
 				for(u32 x = 0; x < cur_res; x++)
 				{
-					float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(cur_res) * 2.0f - 1.0f;
-					vec3 dir = cubemap_face_dir(layer, u, v);
-					vec3 rgb = sample_equirectangular(hdr_data, width, height, dir);
+					f32 u = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
+					Vec3f dir = cubemap_face_dir(layer, u, v);
+					Vec3f rgb = sample_equirectangular(hdr_data, width, height, dir);
 					int idx = (y * cur_res + x) * 4;
 					face_floats[idx + 0] = float_to_half(rgb.x);
 					face_floats[idx + 1] = float_to_half(rgb.y);
@@ -223,8 +220,8 @@ int main(int argc, char* argv[])
 			}
 
 			rgba_surface surface{};
-			surface.width = static_cast<int32_t>(cur_res);
-			surface.height = static_cast<int32_t>(cur_res);
+			surface.width = static_cast<s32>(cur_res);
+			surface.height = static_cast<s32>(cur_res);
 			surface.stride = surface.width * 8;
 			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
@@ -240,7 +237,7 @@ int main(int argc, char* argv[])
 				.size = size_bytes
 			});
 
-			size_t old_size = env_pixels_all.size();
+			usize old_size = env_pixels_all.size();
 			env_pixels_all.resize(old_size + size_bytes);
 			CompressBlocksBC6H(&surface, env_pixels_all.data() + env_data_offset, &bc6h);
 			env_data_offset += size_bytes;
@@ -266,33 +263,33 @@ int main(int argc, char* argv[])
 		std::vector<u16> face_floats(irr_res * irr_res * 4);
 		for(u32 y = 0; y < irr_res; y++)
 		{
-			float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(irr_res) * 2.0f - 1.0f;
+			f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(irr_res) * 2.0f - 1.0f;
 			for(u32 x = 0; x < irr_res; x++)
 			{
-				float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(irr_res) * 2.0f - 1.0f;
-				vec3 normal = cubemap_face_dir(layer, u, v);
+				f32 u = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(irr_res) * 2.0f - 1.0f;
+				Vec3f normal = cubemap_face_dir(layer, u, v);
 
-				vec3 irradiance{0.0f, 0.0f, 0.0f};
+				Vec3f irradiance{0.0f, 0.0f, 0.0f};
 
-				vec3 up = std::abs(normal.z) < 0.999f ? vec3{0.0f, 0.0f, 1.0f} : vec3{1.0f, 0.0f, 0.0f};
-				vec3 right = vec3::normalize(vec3::cross(up, normal));
-				up = vec3::cross(normal, right);
+				Vec3f up = std::abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
+				Vec3f right = vec3f_normalize(vec3f_cross(up, normal));
+				up = vec3f_cross(normal, right);
 
-				float sample_delta = 0.05f;
-				float nr_samples = 0.0f;
+				f32 sample_delta = 0.05f;
+				f32 nr_samples = 0.0f;
 
-				for(float phi = 0.0f; phi < 2.0f * PI; phi += sample_delta)
+				for(f32 phi = 0.0f; phi < 2.0f * PI; phi += sample_delta)
 				{
-					for(float theta = 0.0f; theta < 0.5f * PI; theta += sample_delta)
+					for(f32 theta = 0.0f; theta < 0.5f * PI; theta += sample_delta)
 					{
-						vec3 tangent_sample = vec3{
+						Vec3f tangent_sample = {
 							std::sin(theta) * std::cos(phi),
 							std::sin(theta) * std::sin(phi),
 							std::cos(theta)
 						};
-						vec3 sample_dir = right * tangent_sample.x + up * tangent_sample.y + normal * tangent_sample.z;
+						Vec3f sample_dir = right * tangent_sample.x + up * tangent_sample.y + normal * tangent_sample.z;
 
-						vec3 sample_color = sample_equirectangular(hdr_data, width, height, vec3::normalize(sample_dir));
+						Vec3f sample_color = sample_equirectangular(hdr_data, width, height, vec3f_normalize(sample_dir));
 						irradiance = irradiance + sample_color * std::cos(theta) * std::sin(theta);
 						nr_samples += 1.0f;
 					}
@@ -308,8 +305,8 @@ int main(int argc, char* argv[])
 		}
 
 		rgba_surface surface{};
-		surface.width = static_cast<int32_t>(irr_res);
-		surface.height = static_cast<int32_t>(irr_res);
+		surface.width = static_cast<s32>(irr_res);
+		surface.height = static_cast<s32>(irr_res);
 		surface.stride = surface.width * 8;
 		surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
@@ -325,7 +322,7 @@ int main(int argc, char* argv[])
 			.size = size_bytes
 		});
 
-		size_t old_size = irr_pixels_all.size();
+		usize old_size = irr_pixels_all.size();
 		irr_pixels_all.resize(old_size + size_bytes);
 		CompressBlocksBC6H(&surface, irr_pixels_all.data() + irr_data_offset, &bc6h);
 		irr_data_offset += size_bytes;
@@ -349,36 +346,36 @@ int main(int argc, char* argv[])
 	for(u32 level = 0; level < spec_mips; level++)
 	{
 		u32 cur_res = std::max(4u, spec_res >> level);
-		float roughness = static_cast<float>(level) / static_cast<float>(spec_mips - 1);
+		f32 roughness = static_cast<f32>(level) / static_cast<f32>(spec_mips - 1);
 
 		for(u32 layer = 0; layer < 6; layer++)
 		{
 			std::vector<u16> face_floats(cur_res * cur_res * 4);
-			const uint32_t SAMPLE_COUNT = 256;
+			const u32 SAMPLE_COUNT = 256;
 
 			for(u32 y = 0; y < cur_res; y++)
 			{
-				float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(cur_res) * 2.0f - 1.0f;
+				f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
 				for(u32 x = 0; x < cur_res; x++)
 				{
-					float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(cur_res) * 2.0f - 1.0f;
-					vec3 N = cubemap_face_dir(layer, u, v);
-					vec3 R = N;
-					vec3 V = R;
+					f32 u = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
+					Vec3f N = cubemap_face_dir(layer, u, v);
+					Vec3f R = N;
+					Vec3f V = R;
 
-					vec3 prefiltered_color{0.0f, 0.0f, 0.0f};
-					float total_weight = 0.0f;
+					Vec3f prefiltered_color{0.0f, 0.0f, 0.0f};
+					f32 total_weight = 0.0f;
 
-					for(uint32_t i = 0; i < SAMPLE_COUNT; i++)
+					for(u32 i = 0; i < SAMPLE_COUNT; i++)
 					{
-						vec2 Xi = hammersley(i, SAMPLE_COUNT);
-						vec3 H = importance_sample_ggx(Xi, roughness, N);
-						vec3 L = vec3::normalize(H * (2.0f * vec3::dot(V, H)) - V);
+						Vec2f Xi = hammersley(i, SAMPLE_COUNT);
+						Vec3f H = importance_sample_ggx(Xi, roughness, N);
+						Vec3f L = vec3f_normalize(H * (2.0f * vec3f_dot(V, H)) - V);
 
-						float dotNL = std::max(vec3::dot(N, L), 0.0f);
+						f32 dotNL = std::max(vec3f_dot(N, L), 0.0f);
 						if(dotNL > 0.0f)
 						{
-							vec3 sample_color = sample_equirectangular(hdr_data, width, height, L);
+							Vec3f sample_color = sample_equirectangular(hdr_data, width, height, L);
 							prefiltered_color = prefiltered_color + sample_color * dotNL;
 							total_weight += dotNL;
 						}
@@ -398,8 +395,8 @@ int main(int argc, char* argv[])
 			}
 
 			rgba_surface surface{};
-			surface.width = static_cast<int32_t>(cur_res);
-			surface.height = static_cast<int32_t>(cur_res);
+			surface.width = static_cast<s32>(cur_res);
+			surface.height = static_cast<s32>(cur_res);
 			surface.stride = surface.width * 8;
 			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
 
@@ -415,7 +412,7 @@ int main(int argc, char* argv[])
 				.size = size_bytes
 			});
 
-			size_t old_size = spec_pixels_all.size();
+			usize old_size = spec_pixels_all.size();
 			spec_pixels_all.resize(old_size + size_bytes);
 			CompressBlocksBC6H(&surface, spec_pixels_all.data() + spec_data_offset, &bc6h);
 			spec_data_offset += size_bytes;

@@ -1,8 +1,8 @@
 #include <renderer/resource.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <penumbra/gpu.hpp>
 #include <penumbra/config.hpp>
-#include <penumbra/log.hpp>
+#include <penumbra/log.h>
 #include <penumbra/panic.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/renderer.hpp>
@@ -24,7 +24,7 @@ namespace penumbra
 
 struct streambuffer_chunk
 {
-	constexpr static size_t size = 32 * 1024 * 1024;
+	constexpr static usize size = 32 * 1024 * 1024;
 	GPUPointer data;
 	u64 syncval{0};
 	u32 head{0u};
@@ -34,7 +34,7 @@ struct buffer_write_request
 {
 	GPUPointer src;
 	GPUPointer dst;
-	size_t size;
+	usize size;
 };
 
 struct texture_write_request
@@ -47,7 +47,7 @@ struct texture_write_request
 
 struct staging_chunk
 {
-	constexpr static size_t size = 4 * 1024 * 1024;
+	constexpr static usize size = 4 * 1024 * 1024;
 	GPUPointer data;
 	u32 head{0u};
 };
@@ -90,7 +90,7 @@ struct renderer_resource_state
 	u32 material_buffer_capacity{65536u};
 
 	GPUPointer bone_buffer;
-	std::vector<mat4> cpu_bones;
+	std::vector<Mat4f> cpu_bones;
 	bool bones_dirty{false};
 	u32 bone_dirty_high{0u};
 	u32 bone_size{0u};
@@ -102,7 +102,7 @@ struct renderer_resource_state
 
 static renderer_resource_state* state = nullptr;
 
-static bool section_matches_count(std::span<const u8> bytes, u32 count, size_t element_size)
+static bool section_matches_count(std::span<const u8> bytes, u32 count, usize element_size)
 {
 	const u64 expected = static_cast<u64>(count) * element_size;
 	return expected == bytes.size();
@@ -249,7 +249,7 @@ static bool geometry_on_load(u32 index, const format::resource_view& view, std::
 	desc.cluster_count = meta.cluster_count;
 	desc.lod_count = meta.lod_count;
 	desc.l0_cluster_count = meta.l0_cluster_count;
-	desc.sphere = vec4{meta.sphere[0], meta.sphere[1], meta.sphere[2], meta.sphere[3]};
+	desc.sphere = {meta.sphere[0], meta.sphere[1], meta.sphere[2], meta.sphere[3]};
 
 	if(is_skinned)
 	{
@@ -368,7 +368,7 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 	for(u32 i = 0; i < meta.subresource_count; i++)
 	{
 		format::texture_subresource entry{};
-		memcpy(&entry, subresource_section.data() + static_cast<size_t>(i) * sizeof(entry), sizeof(entry));
+		memcpy(&entry, subresource_section.data() + static_cast<usize>(i) * sizeof(entry), sizeof(entry));
 
 		const u32 expected_mip = (dimension == format::texture_dimension::d3) ? i : (i / meta.layer_count);
 		const u32 expected_layer = (dimension == format::texture_dimension::d3) ? 0u : (i % meta.layer_count);
@@ -471,13 +471,13 @@ static bool material_on_load(u32 index, const format::resource_view& view, std::
 	}
 
 	material_resource tmp{};
-	tmp.factors.albedo = vec4{meta.albedo[0], meta.albedo[1], meta.albedo[2], meta.albedo[3]};
+	tmp.factors.albedo = {meta.albedo[0], meta.albedo[1], meta.albedo[2], meta.albedo[3]};
 	tmp.factors.roughness = meta.roughness;
 	tmp.factors.metallic = meta.metallic;
 	tmp.factors.normal = meta.normal;
 	tmp.factors.reflectivity = meta.reflectivity;
 	tmp.factors.alpha_cf = meta.alpha_cf;
-	tmp.factors.emissive = vec3{meta.emissive[0], meta.emissive[1], meta.emissive[2]};
+	tmp.factors.emissive = {meta.emissive[0], meta.emissive[1], meta.emissive[2]};
 	tmp.flags = meta.flags;
 	tmp.albedo = dependency_slot(meta.albedo_dep);
 	tmp.mro = dependency_slot(meta.mro_dep);
@@ -549,7 +549,7 @@ void renderer_resource_state_init()
 		0u, 0u
 	});
 	
-	log::info("renderer: streambuffer size {} KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
+	log_info("renderer: streambuffer size %zu KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
 
 	state->geometry_vertex_pos = gpu_allocate_memory(state->geom_vertex_capacity * sizeof(geom_position_format));
 	state->geometry_vertex_uv = gpu_allocate_memory(state->geom_vertex_capacity * sizeof(geom_uv_format));
@@ -563,7 +563,7 @@ void renderer_resource_state_init()
 	state->material_buffer = gpu_allocate_memory(state->material_buffer_capacity * sizeof(render_material_data), GPU_MEMORY_MAPPED);
 	renderer_write_material(0, render_material_data{});
 
-	state->bone_buffer = gpu_allocate_memory(state->bone_capacity * sizeof(mat4));
+	state->bone_buffer = gpu_allocate_memory(state->bone_capacity * sizeof(Mat4f));
 	state->cpu_bones.resize(state->bone_capacity);
 
 	resource_manager_register_pool(RESOURCE_TYPE_GEOMETRY, sizeof(geometry_resource), 65536, geometry_on_load, nullptr);
@@ -639,7 +639,7 @@ void renderer_resource_copy_async()
 	gpu_submit(GPU_QUEUE_TRANSFER, cmd);
 }
 
-static streambuffer_chunk& stream_buffer_acquire(size_t size)
+static streambuffer_chunk& stream_buffer_acquire(usize size)
 {
 	if(size > streambuffer_chunk::size)
 	{
@@ -649,16 +649,16 @@ static streambuffer_chunk& stream_buffer_acquire(size_t size)
 
 	// Buffer/image copies require offsets to be aligned to the texel block size.
 	// 16 bytes covers every supported uncompressed and block-compressed format.
-	static constexpr size_t stream_buffer_alignment = 16u;
+	static constexpr usize stream_buffer_alignment = 16u;
 
 	auto next_head = [](u32 head)
 	{
-		return (static_cast<size_t>(head) + (stream_buffer_alignment - 1u)) & ~(stream_buffer_alignment - 1u);
+		return (static_cast<usize>(head) + (stream_buffer_alignment - 1u)) & ~(stream_buffer_alignment - 1u);
 	};
 
 	for(auto& chunk: state->streambuffer)
 	{
-		const size_t aligned_head = next_head(chunk.head);
+		const usize aligned_head = next_head(chunk.head);
 		if(aligned_head + size <= streambuffer_chunk::size)
 		{
 			chunk.head = static_cast<u32>(aligned_head);
@@ -673,7 +673,7 @@ static streambuffer_chunk& stream_buffer_acquire(size_t size)
 		0u, 0u
 	});
 
-	log::info("renderer: streambuffer size {} KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
+	log_info("renderer: streambuffer size %zu KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
 
 	return state->streambuffer.back();
 }
@@ -687,7 +687,7 @@ void renderer_staging_begin_frame(u32 frame)
 	state->staging_chunk = 0;
 }
 
-static staging_chunk& staging_acquire(size_t size)
+static staging_chunk& staging_acquire(usize size)
 {
 	if(size > staging_chunk::size)
 	{
@@ -709,7 +709,7 @@ static staging_chunk& staging_acquire(size_t size)
 	return chunks.back();
 }
 
-bool renderer_staging_upload(GPUCommandBuffer cmd, GPUPointer dst, const void* src, size_t size)
+bool renderer_staging_upload(GPUCommandBuffer cmd, GPUPointer dst, const void* src, usize size)
 {
 	if(!size)
 		return false;
@@ -778,7 +778,7 @@ u32 renderer_geometry_reserve_vertices(u32 count)
 	auto offset = state->geom_vertex_size;
 	if(offset + count > state->geom_vertex_capacity)
 	{
-		log::warn("renderer: out of vertex memory");
+		log_warn("renderer: out of vertex memory");
 		return ~0u;
 	}
 
@@ -791,7 +791,7 @@ u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const
 	auto offset = state->geom_vertex_size;
 	if(offset + count >= state->geom_vertex_capacity)
 	{
-		log::warn("renderer: out of vertex memory!");
+		log_warn("renderer: out of vertex memory!");
 		return offset;
 	}
 
@@ -833,7 +833,7 @@ u32 renderer_geometry_write_skinned(const geom_skinned_format* data, u32 count)
 	auto offset = state->geom_skinned_vert_size;
 	if(offset + count >= state->geom_skinned_vert_capacity)
 	{	
-		log::warn("renderer: out of skinned vertex memory!");
+		log_warn("renderer: out of skinned vertex memory!");
 		return offset;
 	}
 
@@ -852,7 +852,7 @@ u32 renderer_geometry_write_indices(const geom_index_format* data, u32 count)
 	auto offset = state->geom_index_size;
 	if(offset + count >= state->geom_index_capacity)
 	{
-		log::warn("renderer: out of index memory!");
+		log_warn("renderer: out of index memory!");
 		return offset;
 	}
 
@@ -871,7 +871,7 @@ u32 renderer_geometry_write_clusters(const geom_cluster_format* data, u32 count)
 	auto offset = state->geom_cluster_size;
 	if(offset + count >= state->geom_cluster_capacity)
 	{
-		log::warn("renderer: out of cluster memory!");
+		log_warn("renderer: out of cluster memory!");
 		return offset;
 	}
 
@@ -890,7 +890,7 @@ u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count)
 	auto offset = state->geom_lod_size;
 	if(offset + count >= state->geom_lod_capacity)
 	{
-		log::warn("renderer: out of lod memory!");
+		log_warn("renderer: out of lod memory!");
 		return offset;
 	}
 
@@ -937,23 +937,23 @@ void renderer_write_material(u32 offset, const render_material_data& data)
 {
 	if(offset >= state->material_buffer_capacity)
 	{
-		log::warn("renderer_write_material: index [{}] out of range", offset);
+		log_warn("renderer_write_material: index [%u] out of range", offset);
 		return;
 	}
 
 	memcpy(gpu_map_memory(state->material_buffer + offset * sizeof(render_material_data)), &data, sizeof(render_material_data));
 }
 
-void renderer_write_bones(u32 offset, const mat4* data, u16 count)
+void renderer_write_bones(u32 offset, const Mat4f* data, u16 count)
 {
 	if(static_cast<u64>(offset) + count > state->bone_capacity)
 	{
-		log::warn("renderer_write_bones: range [{}, {}) out of bone capacity [0, {})",
+		log_warn("renderer_write_bones: range [%u, %u) out of bone capacity [0, %u)",
 			offset, offset + count, state->bone_capacity);
 		return;
 	}
 
-	memcpy(state->cpu_bones.data() + offset, data, sizeof(mat4) * count);
+	memcpy(state->cpu_bones.data() + offset, data, sizeof(Mat4f) * count);
 	state->bone_dirty_high = std::max(state->bone_dirty_high, offset + count);
 	state->bones_dirty = true;
 }
@@ -963,7 +963,7 @@ bool renderer_bones_flush(GPUCommandBuffer cmd)
 	if(!state->bones_dirty)
 		return false;
 
-	const size_t bytes = state->bone_dirty_high * sizeof(mat4);
+	const usize bytes = state->bone_dirty_high * sizeof(Mat4f);
 	const bool copied = renderer_staging_upload(cmd, state->bone_buffer, state->cpu_bones.data(), bytes);
 
 	state->bones_dirty = false;
@@ -977,14 +977,14 @@ renderer_skinned_geometry_instance renderer_geometry_instantiate_skin(u32 vertex
 
 	if(bone_count == 0)
 	{
-		log::error("renderer: cannot instantiate skinned geometry without bones");
+		log_error("renderer: cannot instantiate skinned geometry without bones");
 		return {failure, 0u, 0u, 0u, 0u};
 	}
 
 	const u32 new_vtx_offset = renderer_geometry_reserve_vertices(vertex_count);
 	if(new_vtx_offset == failure)
 	{
-		log::error("renderer: out of vertex memory for skinned instance");
+		log_error("renderer: out of vertex memory for skinned instance");
 		return {failure, 0u, 0u, 0u, 0u};
 	}
 
@@ -993,7 +993,7 @@ renderer_skinned_geometry_instance renderer_geometry_instantiate_skin(u32 vertex
 	{
 		if(state->bone_size + bone_count > state->bone_capacity)
 		{
-			log::error("renderer: out of bone memory!");
+			log_error("renderer: out of bone memory!");
 			range_list_free(state->free_vertex_ranges, new_vtx_offset, vertex_count);
 			return {failure, 0u, 0u, 0u, 0u};
 		}

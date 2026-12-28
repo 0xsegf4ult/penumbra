@@ -1,6 +1,8 @@
 #include <penumbra/penumbra.hpp>
-#include <chrono>
 #include <tracy/Tracy.hpp>
+
+#include <chrono>
+#include <thread>
 
 namespace penumbra
 {
@@ -22,6 +24,8 @@ static cvar_t tickrate
 	.int_defv = 60
 };
 
+static Arena perm_arena;
+
 bool penumbra_init(const penumbra_init_config& cfg)
 {
 	subsystems = cfg.subsystems;
@@ -32,8 +36,10 @@ bool penumbra_init(const penumbra_init_config& cfg)
 	if(subsystems & PENUMBRA_SUBSYSTEM_RENDERER)
 		subsystems |= PENUMBRA_SUBSYSTEM_WINDOW | PENUMBRA_SUBSYSTEM_INPUT | PENUMBRA_SUBSYSTEM_GPU | PENUMBRA_SUBSYSTEM_RESOURCE | PENUMBRA_SUBSYSTEM_UI;
 
-	log_init();
-	log::info("penumbra git-{}", config::git_hash);
+	perm_arena = arena_alloc(1024 * 1024 * 256);
+
+	log_init(&perm_arena);
+	log_info("penumbra git-%s", config::git_hash);
 
 	cvar_register(&fps_limit);
 	cvar_register(&tickrate);

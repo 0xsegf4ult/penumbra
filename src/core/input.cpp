@@ -1,8 +1,8 @@
 #include <penumbra/input.hpp>
 #include <penumbra/window.hpp>
 #include <penumbra/cmd.hpp>
-#include <penumbra/types.hpp>
-#include <penumbra/math/vector.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <core/input_translate.hpp>
 
@@ -31,8 +31,8 @@ struct input_state_t
 {
 	SDL_Window* window;
 
-	vec2 mouse_pos{0.0f};
-	vec2 mouse_delta{0.0f};
+	Vec2f mouse_pos{0.0f, 0.0f};
+	Vec2f mouse_delta{0.0f, 0.0f};
 	const bool* key_states{nullptr};
 
 	std::vector<input_listener_t> listeners;
@@ -127,18 +127,18 @@ void input_poll()
 
 	if(input_state->capture_mouse)
 	{
-		float dx, dy;
+		f32 dx, dy;
 		buttons = SDL_GetRelativeMouseState(&dx, &dy);
-		vec2 delta{dx, dy};
+		Vec2f delta{dx, dy};
 		input_state->mouse_delta = delta;
 		input_state->mouse_pos += delta;
 	}
 	else
 	{
-		float mx, my;
+		f32 mx, my;
 		buttons = SDL_GetGlobalMouseState(&mx, &my);
 
-		vec2 mpos{mx, my};
+		Vec2f mpos{mx, my};
 		input_state->mouse_delta = mpos - input_state->mouse_pos;
 		input_state->mouse_pos = mpos;
 	}
@@ -205,8 +205,8 @@ void input_dispatch_event(const SDL_Event& event)
 			.type = INPUT_EVENT_MOUSE_MOTION,
 			.mouse_motion =
 			{
-				.pos = vec2{event.motion.x, event.motion.y},
-				.delta = vec2{event.motion.xrel, event.motion.yrel}
+				.pos = {event.motion.x, event.motion.y},
+				.delta = {event.motion.xrel, event.motion.yrel}
 			}
 		});
 		break;
@@ -238,7 +238,7 @@ void input_dispatch_event(const SDL_Event& event)
 			.type = INPUT_EVENT_MOUSE_WHEEL,
 			.mouse_wheel =
 			{
-				.delta = vec2{event.wheel.x, event.wheel.y}
+				.delta = {event.wheel.x, event.wheel.y}
 			}
 		});
 		break;
@@ -292,13 +292,13 @@ void input_set_mouse_capture(bool state)
 		SDL_GetRelativeMouseState(nullptr, nullptr);
 }
 
-vec2 input_get_mouse_pos()
+Vec2f input_get_mouse_pos()
 {
 	assert(input_state);
 	return input_state->mouse_pos;
 }
 
-vec2 input_get_mouse_delta()
+Vec2f input_get_mouse_delta()
 {
 	assert(input_state);
 	return input_state->mouse_delta;

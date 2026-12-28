@@ -54,6 +54,7 @@ float filterPCF(uint sm_index, float4 posLS, float2 svpos, float ndotl)
 	float2 dxy = float2(max(consts.csm_pcf_radius, 1.0) * consts.csm_scale);
 	float factor = 0.0;
 
+	// 1 / w is noop?
 	float3 ndc = posLS.xyz / posLS.w;
 	float2 textureUV = float2(ndc.x, ndc.y) * 0.5 + 0.5;
 	float slope = min(sqrt(max(1.0 - ndotl * ndotl, 0.0)) / max(ndotl, 1e-3), 8.0) * consts.csm_scale;

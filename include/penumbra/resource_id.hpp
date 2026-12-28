@@ -1,6 +1,6 @@
 #pragma once
 
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <utility>
 
 namespace penumbra
@@ -11,11 +11,10 @@ enum resource_type : u16
         RESOURCE_TYPE_GEOMETRY,
         RESOURCE_TYPE_TEXTURE,
         RESOURCE_TYPE_MATERIAL,
-        RESOURCE_TYPE_AUDIO,
+        RESOURCE_TYPE_COLLISION,
+	RESOURCE_TYPE_AUDIO,
 	RESOURCE_TYPE_ANIMATION,
 	RESOURCE_TYPE_SKELETON,
-	RESOURCE_TYPE_SCRIPT,
-        RESOURCE_TYPE_LEVEL_MANIFEST,
         RESOURCE_TYPE_COUNT
 };
 

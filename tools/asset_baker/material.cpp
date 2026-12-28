@@ -4,7 +4,7 @@
 #include <penumbra/format/material.hpp>
 #include <penumbra/resource.hpp>
 #include <penumbra/resource_format.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 #include <cstdint>
 #include <string>

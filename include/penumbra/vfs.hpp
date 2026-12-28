@@ -1,6 +1,6 @@
 #pragma once
 
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <expected>
 #include <filesystem>
 #include <string_view>

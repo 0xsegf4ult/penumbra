@@ -10,10 +10,9 @@
 #include <penumbra/anim.hpp>
 #include <penumbra/config.hpp>
 #include <penumbra/cvar.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
-#include <penumbra/math/plane.hpp>
-#include <penumbra/math/transform.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <tracy/Tracy.hpp>
 
@@ -35,16 +34,16 @@ enum renderview_flags
 
 struct renderview_cbuffer
 {
-	mat4 viewmat;
-	vec4 cam_pos;
-	vec4 frustum_planes[4];
-	float lod_base;
-	float lod_step;
-	float znear;
-	float zfar;
-	float projX;
-	float projY;
-	float min_contrib;
+	Mat4f viewmat;
+	Vec4f cam_pos;
+	Vec4f frustum_planes[4];
+	f32 lod_base;
+	f32 lod_step;
+	f32 znear;
+	f32 zfar;
+	f32 projX;
+	f32 projY;
+	f32 min_contrib;
 	u32 flags;
 	u32 lod_bias;
 };
@@ -85,9 +84,9 @@ enum renderlight_flags
 
 struct render_object_data
 {
-	mat4 transform;
-	vec4 sphere;
-	float cull_scale;
+	Mat4f transform;
+	Vec4f sphere;
+	f32 cull_scale;
 	u32 material_offset;
 	u32 geom_lod_offset;
 	u32 pack_bucket_lod_count;
@@ -99,9 +98,9 @@ struct render_object_data
 
 struct render_light_data
 {
-	vec4 pos_ic; 
-	vec4 color_rad; 
-	vec4 dir_oc; 
+	Vec4f pos_ic; 
+	Vec4f color_rad; 
+	Vec4f dir_oc; 
 	u32 flags;
 	u32 unused[3];
 };
@@ -292,7 +291,7 @@ renderViewID renderer_create_view(const render_view_desc& desc)
 
 	view.meshlet_instances = gpu_allocate_memory(sizeof(GPUWorldMeshletInstance) * view.primitive_capacity);
 	view.visible_meshlets = gpu_allocate_memory(sizeof(GPUWorldMeshlet) * view.primitive_capacity);
-	view.dispatch_args = gpu_allocate_memory(sizeof(uvec3), GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
+	view.dispatch_args = gpu_allocate_memory(sizeof(GPUExtent3D), GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
 	view.counters = gpu_allocate_memory(sizeof(GPUWorldCounters));
 	view.bucket_counters = gpu_allocate_memory(sizeof(u32) * RENDER_BUCKET_COUNT, GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
 	view.indirect_commands = gpu_allocate_memory(sizeof(GPUIndexedIndirectCommand) * view.primitive_capacity, GPU_MEMORY_PRIVATE, GPU_BUFFER_INDIRECT);
@@ -322,7 +321,7 @@ void renderer_update_view(renderViewID id, const render_camera_data& cam)
 
 	if(!view_handle_valid(id))
 	{
-		log::warn("render_world: invalid view handle [{}]", id);
+		log_warn("render_world: invalid view handle [%u]", id);
 		return;
 	}
 
@@ -333,22 +332,29 @@ void renderer_update_view(renderViewID id, const render_camera_data& cam)
 
 	auto* cbuffer = reinterpret_cast<renderview_cbuffer*>(gpu_map_memory(view.cbuffer[renderer_gfx_frame_index()]));
 	cbuffer->viewmat = cam.view;
-	cbuffer->cam_pos = vec4{cam.position, 1.0f};
+	cbuffer->cam_pos = Vec4f{cam.position, 1.0f};
 
-	mat4 projT = mat4::transpose(cam.proj);
+	Mat4f projT = mat4f_transpose(cam.proj);
+
+	// Plane described in Vec4f -> x,y,z - normal, w - distance
+	auto normalize_plane = [](Vec4f plane_eq) -> Vec4f
+	{
+		const f32 magnitude = vec3f_length(plane_eq.xyz);
+		return plane_eq / magnitude;
+	};
 
 	if(!view.is_shadow)
 	{
-		const vec4 frustumX = Plane(projT[3] + projT[0]).normalize().as_vector();
-		const vec4 frustumY = Plane(projT[3] + projT[1]).normalize().as_vector();
-		cbuffer->frustum_planes[0] = vec4{frustumX.x, frustumX.z, frustumY.y, frustumY.z};
+		const Vec4f frustumX = normalize_plane(projT[3] + projT[0]);
+		const Vec4f frustumY = normalize_plane(projT[3] + projT[1]);
+		cbuffer->frustum_planes[0] = {frustumX.x, frustumX.z, frustumY.y, frustumY.z};
 	}
 	else
 	{
-		cbuffer->frustum_planes[0] = Plane(projT[3] + projT[0]).normalize().as_vector();
-		cbuffer->frustum_planes[1] = Plane(projT[3] - projT[0]).normalize().as_vector();
-		cbuffer->frustum_planes[2] = Plane(projT[3] + projT[1]).normalize().as_vector();
-		cbuffer->frustum_planes[3] = Plane(projT[3] - projT[1]).normalize().as_vector();
+		cbuffer->frustum_planes[0] = normalize_plane(projT[3] + projT[0]);
+		cbuffer->frustum_planes[1] = normalize_plane(projT[3] - projT[0]);
+		cbuffer->frustum_planes[2] = normalize_plane(projT[3] + projT[1]);
+		cbuffer->frustum_planes[3] = normalize_plane(projT[3] - projT[1]);
 	}
 
 	cbuffer->znear = cam.znear;
@@ -390,7 +396,7 @@ render_bucket determine_bucket(u32 mtl_flags)
 
 static u32 id_alloc_slot(std::vector<u64>& bitmap)
 {
-	for(size_t i = 0; i < bitmap.size(); i++)
+	for(usize i = 0; i < bitmap.size(); i++)
 	{
 		u64 word = bitmap[i];
 		if(word == 0)
@@ -447,7 +453,7 @@ static render_object_data* object_slot(renderObjectID object)
 {
 	if(!object_handle_valid(object))
 	{
-		log::warn("render_world: invalid object handle [{}]", object);
+		log_warn("render_world: invalid object handle [%u]", object);
 		return nullptr;
 	}
 
@@ -470,7 +476,7 @@ static render_light_data* light_slot(renderLightID light)
 {
 	if(!light_handle_valid(light))
 	{
-		log::warn("render_world: invalid light handle [{}]", light);
+		log_warn("render_world: invalid light handle [%u]", light);
 		return nullptr;
 	}
 
@@ -490,7 +496,7 @@ static bool light_desc_valid(const render_light_desc& desc)
 {
 	if(desc.type != RENDER_LIGHT_TYPE_POINT && desc.type != RENDER_LIGHT_TYPE_SPOT)
 	{
-		log::warn("render_world: invalid light type [{}]", static_cast<u32>(desc.type));
+		log_warn("render_world: invalid light type [%u]", static_cast<u32>(desc.type));
 		return false;
 	}
 
@@ -502,9 +508,9 @@ static render_light_data pack_light(const render_light_desc& desc)
 	const bool is_spot = desc.type == RENDER_LIGHT_TYPE_SPOT;
 
 	render_light_data data{};
-	data.pos_ic = vec4{desc.position, is_spot ? desc.inner_cone : 0.0f};
-	data.color_rad = vec4{desc.color * desc.intensity, desc.radius};
-	data.dir_oc = vec4{is_spot ? desc.direction : vec3{0.0f}, is_spot ? desc.outer_cone : 0.0f};
+	data.pos_ic = {desc.position, is_spot ? desc.inner_cone : 0.0f};
+	data.color_rad = {desc.color * desc.intensity, desc.radius};
+	data.dir_oc = {is_spot ? desc.direction : vec3f_zero(), is_spot ? desc.outer_cone : 0.0f};
 	data.flags = (is_spot ? RENDER_LIGHT_SPOT : RENDER_LIGHT_POINT) | (desc.shadowcast ? RENDER_LIGHT_SHADOWCAST : 0u);
 
 	return data;
@@ -516,14 +522,14 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 
 	if(!resource_id_handle(desc.geometry))
 	{
-		log::warn("render_world: invalid geometry resource on object insert");
+		log_warn("render_world: invalid geometry resource on object insert");
 		return renderObjectID{0};
 	}
 
 	auto* geom_data = (geometry_resource*)resource_manager_get(desc.geometry, RESOURCE_TYPE_GEOMETRY);
 	if(!geom_data->lod_count)
 	{
-		log::warn("render_world: geometry has no LODs on object insert");
+		log_warn("render_world: geometry has no LODs on object insert");
 		return renderObjectID{0};
 	}
 
@@ -531,7 +537,7 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 
 	if(!slot)
 	{
-		log::warn("render_world: object storage capacity [{}] exceeded", world->object_capacity);
+		log_warn("render_world: object storage capacity [%u] exceeded", world->object_capacity);
 		return renderObjectID{0};
 	}
 	
@@ -544,7 +550,11 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 
 	obj->transform = desc.transform;
 
-	const vec3 scale = {desc.transform.row(0u).magnitude(), desc.transform.row(1u).magnitude(), desc.transform.row(2u).magnitude()};
+	const Vec3f scale = {
+		vec3f_length(desc.transform.cols[0].xyz),
+		vec3f_length(desc.transform.cols[1].xyz),
+		vec3f_length(desc.transform.cols[2].xyz)
+	};
 	obj->cull_scale = std::max(std::max(std::abs(scale.x), std::abs(scale.y)), std::abs(scale.z));
 
 	bool is_skinned = resource_id_handle(desc.skeleton);
@@ -595,7 +605,7 @@ renderObjectID renderer_world_insert_object(const render_object_desc& desc)
 	return make_handle(slot, advance_generation(world->object_gens[slot - 1]));
 }
 
-void renderer_world_update_object(renderObjectID object, const mat4& transform)
+void renderer_world_update_object(renderObjectID object, const Mat4f& transform)
 {
 	ZoneScoped;
 
@@ -604,7 +614,11 @@ void renderer_world_update_object(renderObjectID object, const mat4& transform)
 		return;
 
 	data->transform = transform;
-	const vec3 scale = {transform.row(0u).magnitude(), transform.row(1u).magnitude(), transform.row(2u).magnitude()};
+	const Vec3f scale = {
+		vec3f_length(transform.cols[0].xyz),
+		vec3f_length(transform.cols[1].xyz),
+		vec3f_length(transform.cols[2].xyz)
+	};
 	data->cull_scale = std::max(std::max(std::abs(scale.x), std::abs(scale.y)), std::abs(scale.z));
 
 	world->dirty_objects.push_back(handle_slot(object));
@@ -651,13 +665,13 @@ void renderer_world_remove_object(renderObjectID object)
 	id_free_slot(world->id_alloc_bitmap, slot);
 }
 
-void renderer_world_update_skin(renderObjectID object, const mat4* bones, u16 count)
+void renderer_world_update_skin(renderObjectID object, const Mat4f* bones, u16 count)
 {
 	ZoneScoped;
 
 	if(!object_handle_valid(object))
 	{
-		log::warn("render_world: invalid object handle [{}]", object);
+		log_warn("render_world: invalid object handle [%u]", object);
 		return;
 	}
 
@@ -668,7 +682,7 @@ void renderer_world_update_skin(renderObjectID object, const mat4* bones, u16 co
 
 	if(count > meta.sg.bone_count)
 	{
-		log::warn("render_world: bone update [{}] exceeds instance bone count [{}]", count, meta.sg.bone_count);
+		log_warn("render_world: bone update [%u] exceeds instance bone count [%u]", count, meta.sg.bone_count);
 		count = static_cast<u16>(meta.sg.bone_count);
 	}
 
@@ -686,7 +700,7 @@ renderLightID renderer_world_insert_light(const render_light_desc& desc)
 
 	if(!slot)
 	{
-		log::warn("render_world: light storage capacity [{}] exceeded", world->light_capacity);
+		log_warn("render_world: light storage capacity [%u] exceeded", world->light_capacity);
 		return renderLightID{0};
 	}
 
@@ -779,7 +793,7 @@ static void renderer_world_skinning(GPUCommandBuffer cmd)
 		shader_data.vertex_pos = vpos + (sm.vertex_offset * sizeof(geom_position_format));
 		shader_data.vertex_uv = vuv + (sm.vertex_offset * sizeof(geom_uv_format));
 		shader_data.vertex_nor_tan = vnorm + (sm.vertex_offset * sizeof(geom_nor_tan_format));
-		shader_data.bone = bone + (sm.bone_offset * sizeof(mat4));
+		shader_data.bone = bone + (sm.bone_offset * sizeof(Mat4f));
 		shader_data.vertex_count = sm.vertex_count;
 
 		gpu_dispatch(cmd, &shader_data, {(sm.vertex_count + 31u) / 32u, 1u, 1u});
@@ -787,7 +801,7 @@ static void renderer_world_skinning(GPUCommandBuffer cmd)
 }
 
 static bool upload_dirty_ranges(GPUCommandBuffer cmd, const void* cpu, const GPUPointer& device,
-	std::vector<u32>& dirty, u32 count, size_t stride)
+	std::vector<u32>& dirty, u32 count, usize stride)
 {
 	if(dirty.empty())
 		return false;
@@ -797,7 +811,7 @@ static bool upload_dirty_ranges(GPUCommandBuffer cmd, const void* cpu, const GPU
 
 	const auto* cpu_mem = reinterpret_cast<const u8*>(cpu);
 
-	if(dirty.size() == static_cast<size_t>(count))
+	if(dirty.size() == static_cast<usize>(count))
 	{
 		renderer_staging_upload(cmd, device, cpu_mem, count * stride);
 		dirty.clear();
@@ -807,7 +821,7 @@ static bool upload_dirty_ranges(GPUCommandBuffer cmd, const void* cpu, const GPU
 	u32 run_start = dirty.front();
 	u32 run_end = run_start;
 
-	for(size_t i = 1; i < dirty.size(); i++)
+	for(usize i = 1; i < dirty.size(); i++)
 	{
 		const u32 slot = dirty[i];
 		if(slot == run_end + 1u)
@@ -816,14 +830,14 @@ static bool upload_dirty_ranges(GPUCommandBuffer cmd, const void* cpu, const GPU
 			continue;
 		}
 
-		const size_t offset = (run_start - 1u) * stride;
-		const size_t bytes = (run_end - run_start + 1u) * stride;
+		const usize offset = (run_start - 1u) * stride;
+		const usize bytes = (run_end - run_start + 1u) * stride;
 		renderer_staging_upload(cmd, device + offset, cpu_mem + offset, bytes);
 		run_start = run_end = slot;
 	}
 
-	const size_t offset = (run_start - 1u) * stride;
-	const size_t bytes = (run_end - run_start + 1u) * stride;
+	const usize offset = (run_start - 1u) * stride;
+	const usize bytes = (run_end - run_start + 1u) * stride;
 	renderer_staging_upload(cmd, device + offset, cpu_mem + offset, bytes);
 	dirty.clear();
 
@@ -865,8 +879,7 @@ static void renderer_world_vis_prepare(GPUCommandBuffer cmd)
 	if(!capacity_warned && !world->views.empty() && total_clusters > world->views[0].primitive_capacity)
 	{
 		capacity_warned = true;
-		log::warn("render_world: scene needs [{}] L0 cluster slots but views hold [{}]; raise render_view::primitive_capacity",
-			total_clusters, world->views[0].primitive_capacity);
+		log_warn("render_world: scene needs [%u] L0 cluster slots but views hold [%u]", total_clusters, world->views[0].primitive_capacity);
 	}
 
 	for(auto& view : world->views)
@@ -999,7 +1012,7 @@ render_bucket_draw renderer_world_get_drawcall(renderViewID id, render_bucket bu
 {
 	if(!view_handle_valid(id))
 	{
-		log::warn("render_world: invalid view handle [{}]", id);
+		log_warn("render_world: invalid view handle [%u]", id);
 		return {};
 	}
 
@@ -1016,7 +1029,7 @@ render_bucket_mdi_draw renderer_world_get_mdi_drawcall(renderViewID id, render_b
 {
 	if(!view_handle_valid(id))
 	{
-		log::warn("render_world: invalid view handle [{}]", id);
+		log_warn("render_world: invalid view handle [%u]", id);
 		return {};
 	}
 

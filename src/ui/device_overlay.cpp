@@ -1,9 +1,9 @@
 #include <penumbra/ui.hpp>
+#include <penumbra/base.h>
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/config.hpp>
 #include <penumbra/cvar.hpp>
-#include <penumbra/types.hpp>
 
 namespace penumbra::ui
 {
@@ -20,14 +20,14 @@ void device_overlay_init()
 	cvar_register(&perf);
 }
 
-void draw_device_overlay(uvec2 root)
+void draw_device_overlay(Vec2u root)
 {
 	if(!perf.int_v)
 		return;
 
-	const float fps = ImGui::GetIO().Framerate;
+	const f32 fps = ImGui::GetIO().Framerate;
 	static bool p_open = true;
-	ImGui::SetNextWindowPos(ImVec2(static_cast<float>(root.x), static_cast<float>(root.y)), ImGuiCond_Always);
+	ImGui::SetNextWindowPos(ImVec2(static_cast<f32>(root.x), static_cast<f32>(root.y)), ImGuiCond_Always);
 	const ImGuiWindowFlags wflags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoInputs;
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1.0f, 1.0f));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(1.0f, 1.0f));

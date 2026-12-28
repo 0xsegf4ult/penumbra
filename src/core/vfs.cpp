@@ -1,7 +1,7 @@
 #include <penumbra/vfs.hpp>
 #include <penumbra/panic.hpp>
-#include <penumbra/log.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/log.h>
+#include <penumbra/base.h>
 #include <penumbra/hash.hpp>
 
 #include <bit>
@@ -92,21 +92,21 @@ void vfs_mount(const vfs_path& physical_path)
 	vfs_slice pkg = vfs_open(physical_path);
 	if(!pkg.data)
 	{
-		log::error("vfs: failed to open [{}]", physical_path.string());
+		log_error("vfs: failed to open [%s]", physical_path.string().c_str());
 		return;
 	}
 
 	const auto* header = reinterpret_cast<const package_header*>(pkg.data);
 	if(header->magic != 0x50474B50 || (header->version != 1 && header->version != 2))
 	{
-		log::error("vfs: invalid header in package [{}]", physical_path.string());
+		log_error("vfs: invalid header in package [%s]", physical_path.string().c_str());
 		vfs_close(pkg);
 		return;
 	}
 
 	if(header->index_offset > pkg.size || header->entry_count > (pkg.size - header->index_offset) / sizeof(package_entry))
 	{
-		log::error("vfs: invalid package index in [{}]", physical_path.string());
+		log_error("vfs: invalid package index in [%s]", physical_path.string().c_str());
 		vfs_close(pkg);
 		return;
 	}
@@ -125,7 +125,7 @@ void vfs_mount(const vfs_path& physical_path)
 
 	context->mounts.insert_or_assign(physical_path.stem().string(), std::move(mount));
 
-	log::info("vfs: mounted {}", physical_path.string());
+	log_info("vfs: mounted %s", physical_path.string().c_str());
 }
 
 void vfs_init()
@@ -162,7 +162,7 @@ static s32 get_free_fd()
 		return (i * 64 + index);
 	}
 
-	log::error("vfs: out of file descriptors");
+	log_error("vfs: out of file descriptors");
 	return -1;
 }
 
@@ -274,14 +274,14 @@ vfs_slice vfs_open(const vfs_path& p)
 
 	if(f.fd == INVALID_HANDLE_VALUE)
 	{
-		log::error("vfs_open: CreateFileW failed: {}", GetLastError());
+		log_error("vfs_open: CreateFileW failed: %s", GetLastError());
 		return fail();
 	}
 
 	LARGE_INTEGER fsize;
 	if(!GetFileSizeEx(f.fd, &fsize))
 	{
-		log::error("vfs_open: GetFileSizeEx failed: {}", GetLastError());
+		log_error("vfs_open: GetFileSizeEx failed: %s", GetLastError());
 		CloseHandle(f.fd);
 		return fail();
 	}
@@ -302,7 +302,7 @@ vfs_slice vfs_open(const vfs_path& p)
 
 		if(f.map == 0)
 		{
-			log::error("vfs_open: CreateFileMapping failed: {}", GetLastError());
+			log_error("vfs_open: CreateFileMapping failed: %s", GetLastError());
 			CloseHandle(f.fd);
 			return fail();
 		}
@@ -316,7 +316,7 @@ vfs_slice vfs_open(const vfs_path& p)
 
 		if(f.mapped == nullptr)
 		{
-			log::error("vfs_open: MapViewOfFile failed: {}", GetLastError());
+			log_error("vfs_open: MapViewOfFile failed: %s", GetLastError());
 			CloseHandle(f.map);
 			CloseHandle(f.fd);
 			return fail();

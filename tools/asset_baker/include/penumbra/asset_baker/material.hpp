@@ -1,7 +1,7 @@
 #pragma once
 
-#include <penumbra/math/vector.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
+#include <penumbra/math.h>
 
 #include <string>
 #include <string_view>
@@ -12,15 +12,15 @@ namespace penumbra::asset_baker
 
 struct material_desc
 {
-	vec4 albedo{1.0f};
-	float roughness{1.0f};
-	float metallic{1.0f};
-	float normal{1.0f};
-	float reflectivity{0.5f};
-	float alpha_cutoff{0.5f};
-	vec3 emissive{0.0f};
-	float clearcoat_factor{1.0f};
-	float clearcoat_roughness_factor{1.0f};
+	Vec4f albedo{1.0f, 1.0f, 1.0f, 1.0f};
+	f32 roughness{1.0f};
+	f32 metallic{1.0f};
+	f32 normal{1.0f};
+	f32 reflectivity{0.5f};
+	f32 alpha_cutoff{0.5f};
+	Vec3f emissive{0.0f, 0.0f, 0.0f};
+	f32 clearcoat_factor{1.0f};
+	f32 clearcoat_roughness_factor{1.0f};
 	u32 flags{0u};
 
 	// Texture paths are relative to the material resource file. Empty means no dependency.

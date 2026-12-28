@@ -1,8 +1,8 @@
 #include <penumbra/gpu.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 #include <penumbra/panic.hpp>
-#include <penumbra/log.hpp>
+#include <penumbra/log.h>
 
 #include "vk_util.hpp"
 #include "diagnostics.hpp"
@@ -149,7 +149,7 @@ struct GPUTextureData
 {
 	VkImage handle;
 	VkDeviceMemory allocation;
-	uvec3 size;
+	GPUExtent3D size;
 	GPUFormat format;
 	std::vector<ImageViewInfo> views;
 };
@@ -208,7 +208,7 @@ struct gpu_context_t
 
 	VkQueryPool timestamp_pool{VK_NULL_HANDLE};
 	u64 timestamp_mask{~0ull};
-	float timestamp_period{0.0f};
+	f32 timestamp_period{0.0f};
 };
 
 static gpu_context_t* gpu_context = nullptr;
@@ -303,11 +303,11 @@ static std::vector<VkDeviceQueueCreateInfo> vulkan_device_create_queues()
 
 	gpu_context->timestamp_mask = (valid_bits >= 64u) ? ~0ull : ((1ull << valid_bits) - 1ull);
 	if(valid_bits == 0u)
-		log::warn("gpu_vulkan: no queue family supports timestamp queries");
+		log_warn("gpu_vulkan: no queue family supports timestamp queries");
 
 	std::vector<VkDeviceQueueCreateInfo> queue_ci;
 
-	float queue_priority = 1.0f;
+	f32 queue_priority = 1.0f;
 	u32 prev_family = 0xFFFFFFFF;
 	gpu_context->queue_count = 0;
 	for(auto& queue : gpu_context->queue_data)
@@ -411,7 +411,7 @@ static bool vulkan_create_device(std::span<VkPhysicalDevice> phys_devices, int i
 
 	if(!found)
 	{
-		log::error("gpu_vulkan: no suitable devices found");
+		log_error("gpu_vulkan: no suitable devices found");
 		return false;
 	}
 		
@@ -423,11 +423,11 @@ static bool vulkan_create_device(std::span<VkPhysicalDevice> phys_devices, int i
 
 	vkGetPhysicalDeviceProperties2(gpu_context->phys_device, &props);
 
-	log::info("gpu_vulkan: selected render device: {}", std::string_view{props.properties.deviceName});
+	log_info("gpu_vulkan: selected render device: %s", std::string_view{props.properties.deviceName});
 	gpu_context->props.device_name = std::string{props.properties.deviceName};
 	gpu_context->timestamp_period = props.properties.limits.timestampPeriod;
 	if(gpu_context->timestamp_period <= 0.0f)
-		log::warn("gpu_vulkan: device does not support timestamp queries");
+		log_warn("gpu_vulkan: device does not support timestamp queries");
 
 	auto queue_ci = vulkan_device_create_queues();
 
@@ -462,7 +462,7 @@ static bool vulkan_create_device(std::span<VkPhysicalDevice> phys_devices, int i
 	}
 
 	if(!has_unified_layouts)
-		log::warn("gpu_vulkan: {} unsupported: performance might suffer!", VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
+		log_warn("gpu_vulkan: %s unsupported: performance might suffer!", VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
 	else
 		device_extensions.push_back(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
 
@@ -583,12 +583,12 @@ static bool vulkan_create_device(std::span<VkPhysicalDevice> phys_devices, int i
 	for(u32 i = 0; i < device_ci.enabledExtensionCount; i++)
 		ext_msg += std::format("\n\t{}", device_ci.ppEnabledExtensionNames[i]);
 
-	log::info("gpu_vulkan: device extensions: {}", ext_msg);
+	log_info("gpu_vulkan: device extensions: %s", ext_msg.c_str());
 
 	auto status = vkCreateDevice(gpu_context->phys_device, &device_ci, nullptr, &gpu_context->device);
 	if(status != VK_SUCCESS)
 	{
-		log::error("gpu_vulkan: failed to create device: {}", string_VkResult(status));
+		log_error("gpu_vulkan: failed to create device: %s", string_VkResult(status));
 		return false;
 	}
 
@@ -603,7 +603,7 @@ static bool vulkan_context_init()
 {
 	if(volkInitialize() != VK_SUCCESS)
 	{
-		log::error("gpu_vulkan: failed to initialize volk loader");
+		log_error("gpu_vulkan: failed to initialize volk loader");
 		return false;
 	}
 
@@ -643,11 +643,11 @@ static bool vulkan_context_init()
 	for(u32 i = 0; i < instance_info.enabledExtensionCount; i++)
 		ext_msg += std::format("\n\t{}", instance_info.ppEnabledExtensionNames[i]);
 
-	log::info("gpu_vulkan: instance extensions: {}", ext_msg);
+	log_info("gpu_vulkan: instance extensions: %s", ext_msg.c_str());
 
 	if(vkCreateInstance(&instance_info, nullptr, &gpu_context->instance) != VK_SUCCESS)
 	{
-		log::error("gpu_vulkan: failed to create instance");
+		log_error("gpu_vulkan: failed to create instance");
 		return false;
 	}
 	volkLoadInstance(gpu_context->instance);
@@ -657,7 +657,7 @@ static bool vulkan_context_init()
 
 	if(!pdev_count)
 	{
-		log::error("gpu_vulkan: no compatible devices present");
+		log_error("gpu_vulkan: no compatible devices present");
 		return false;
 	}
 
@@ -676,7 +676,7 @@ static bool vulkan_context_init()
 		vkGetPhysicalDeviceProperties2(phys_devices[i], &props);
 		devlist_msg += std::format("\n\t{}: {}", i, std::string_view{props.properties.deviceName});
 	}
-	log::info("gpu_vulkan: enumerated render devices: {}", devlist_msg);
+	log_info("gpu_vulkan: enumerated render devices: %s", devlist_msg.c_str());
 
 	if(vulkan_create_device(phys_devices))
 		return true;
@@ -972,7 +972,7 @@ GPUPointer gpu_allocate_memory(size_t size, GPUMemoryHeap heap, GPUBufferUsage u
 	auto mem_idx = get_memory_type(mem_req.memoryRequirements.memoryTypeBits, decode_memory_heap(heap));
 	if(!mem_idx.has_value())
 	{
-		log::error("gpu_vulkan: failed to allocate memory: invalid memory heap");
+		log_error("gpu_vulkan: failed to allocate memory: invalid memory heap");
 		return {0, 0};
 	}
 
@@ -1100,7 +1100,7 @@ GPUTexture gpu_create_texture(const GPUTextureDesc& desc)
 	auto mem_type = get_memory_type(mem_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 	if(!mem_type.has_value())
 	{
-		log::error("gpu_vulkan: failed to allocate texture memory: invalid memory heap");
+		log_error("gpu_vulkan: failed to allocate texture memory: invalid memory heap");
 		return GPUTexture{0u};
 	}
 
@@ -2310,7 +2310,7 @@ bool gpu_read_timestamp(GPUTimestamp slot, u64& ns)
 	gpu_check_result(result, "vkGetQueryPoolResults");
 
 	ticks &= gpu_context->timestamp_mask;
-	ns = static_cast<u64>(static_cast<double>(ticks) * static_cast<double>(gpu_context->timestamp_period));
+	ns = static_cast<u64>(static_cast<f64>(ticks) * static_cast<f64>(gpu_context->timestamp_period));
 	return true;
 }
 
@@ -2336,7 +2336,7 @@ bool gpu_read_timestamp(GPUTimestamp slot, u64& ns, u32& available)
 	if(available)
 	{
 		const u64 ticks = data[0] & gpu_context->timestamp_mask;
-		ns = static_cast<u64>(static_cast<double>(ticks) * static_cast<double>(gpu_context->timestamp_period));
+		ns = static_cast<u64>(static_cast<f64>(ticks) * static_cast<f64>(gpu_context->timestamp_period));
 	}
 
 	return true;
@@ -2408,7 +2408,7 @@ void gpu_write_cbuffer_descriptor(GPUCommandBuffer cmd, const GPUPointer& cbuffe
 	vkCmdPushDescriptorSet(cmd_data(cmd).handle, bindpoint, pipe.layout, 0u, 1u, &ds_write);
 }	
 
-void gpu_dispatch(GPUCommandBuffer cmd, void* data, uvec3 dim)
+void gpu_dispatch(GPUCommandBuffer cmd, void* data, GPUExtent3D dim)
 {
 	const auto& pipe = bound_pipeline(cmd);
 	assert(pipe.is_compute);
@@ -2461,7 +2461,7 @@ void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp)
 			view.format = tex.format;
 
 		if((w && w != tex.size.w) || (h && h != tex.size.h))
-			log::warn("gpu_begin_renderpass: mismatched attachment sizes {}x{} != {}x{}", w, h, tex.size.w, tex.size.h); 
+			log_warn("gpu_begin_renderpass: mismatched attachment sizes %ux%u != %ux%u", w, h, tex.size.w, tex.size.h); 
 
 		w = tex.size.w;
 		h = tex.size.h;
@@ -2487,7 +2487,7 @@ void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp)
 		depth_view = get_or_create_image_view(tex, view);
 		
 		if((w && w != tex.size.w) || (h && h != tex.size.h))
-			log::warn("gpu_begin_renderpass: mismatched attachment sizes {}x{} != {}x{}", w, h, tex.size.w, tex.size.h); 
+			log_warn("gpu_begin_renderpass: mismatched attachment sizes %ux%u != %ux%u", w, h, tex.size.w, tex.size.h); 
 
 		w = tex.size.w;
 		h = tex.size.h;
@@ -2510,15 +2510,15 @@ void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp)
 	VkRect2D render_area =
 	{
 		{
-		static_cast<s32>(rp.render_area.x),
-		static_cast<s32>(rp.render_area.y)
+		rp.render_area.x,
+		rp.render_area.y
 		},
-		{rp.render_area.z, rp.render_area.w}
+		{rp.render_area.w, rp.render_area.h}
 	};
 
-	if(rp.render_area.z == 0)
-		render_area.extent.width = w;
 	if(rp.render_area.w == 0)
+		render_area.extent.width = w;
+	if(rp.render_area.h == 0)
 		render_area.extent.height = h;
 
 	VkRenderingInfo render_info
@@ -2541,10 +2541,10 @@ void gpu_begin_renderpass(GPUCommandBuffer cmd, const GPURenderPassDesc& rp)
 
 	VkViewport viewport
 	{
-		static_cast<float>(render_area.offset.x),
-		static_cast<float>(render_area.offset.y),
-		static_cast<float>(render_area.extent.width), 
-		static_cast<float>(render_area.extent.height),
+		static_cast<f32>(render_area.offset.x),
+		static_cast<f32>(render_area.offset.y),
+		static_cast<f32>(render_area.extent.width), 
+		static_cast<f32>(render_area.extent.height),
 	       	0.0f, 1.0f
 	};
 	
@@ -2564,15 +2564,15 @@ void gpu_end_renderpass(GPUCommandBuffer cmd)
 	vkCmdEndRendering(cb);
 }
 
-void gpu_set_scissor(GPUCommandBuffer cmd, uvec4 scissor)
+void gpu_set_scissor(GPUCommandBuffer cmd, GPURect2D scissor)
 {
 	VkRect2D vkscissor
 	{
 		{
-		static_cast<s32>(scissor.x),
-		static_cast<s32>(scissor.y)
+		scissor.x,
+		scissor.y
 		},
-		{scissor.z, scissor.w}
+		{scissor.w, scissor.h}
 	};
 
 	vkCmdSetScissor(cmd_data(cmd).handle, 0u, 1u, &vkscissor);
@@ -2645,7 +2645,7 @@ void gpu_draw_indexed_indirect_count(GPUCommandBuffer cmd, void* data, const GPU
 	vkCmdDrawIndexedIndirectCount(cb, commands_buffer.handle, commands.offset, draw_count_buffer.handle, draw_count.offset, max_draw_count, sizeof(GPUIndexedIndirectCommand));
 }
 
-void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, uvec3 dim)
+void gpu_dispatch_mesh(GPUCommandBuffer cmd, void* data, GPUExtent3D dim)
 {
 	const auto& pipe = bound_pipeline(cmd);
 	auto cb = cmd_data(cmd).handle;
@@ -2664,7 +2664,7 @@ void gpu_dispatch_mesh_indirect(GPUCommandBuffer cmd, void* data, const GPUPoint
 	if(data && pipe.pconst_size)
 		vkCmdPushConstants(cb, pipe.layout, pipe.pconst_stage, 0, pipe.pconst_size, data);
 
-	vkCmdDrawMeshTasksIndirectEXT(cb, dim_buffer.handle, dim.offset, draw_count, sizeof(uvec3)); 
+	vkCmdDrawMeshTasksIndirectEXT(cb, dim_buffer.handle, dim.offset, draw_count, sizeof(GPUExtent3D)); 
 }
 
 static VkSurfaceFormatKHR choose_swapchain_format(std::span<VkSurfaceFormatKHR> formats)
@@ -2676,7 +2676,7 @@ static VkSurfaceFormatKHR choose_swapchain_format(std::span<VkSurfaceFormatKHR> 
 			return format;
 	}
 
-	log::warn("gpu_vulkan: requested swapchain format BGRA8_SRGB unsupported, using fallback format");
+	log_warn("gpu_vulkan: requested swapchain format BGRA8_SRGB unsupported, using fallback format");
 	return formats[0];
 }
 
@@ -2763,7 +2763,7 @@ static void gpu_create_swapchain()
 	u32 swap_image_index = 0;
 	for(auto img : swapchain_images)
 	{
-		gpu_context->textures.push_back(GPUTextureData{img, VK_NULL_HANDLE, uvec3{extent.width, extent.height, 1u}, GPU_FORMAT_BGRA8_SRGB});
+		gpu_context->textures.push_back(GPUTextureData{img, VK_NULL_HANDLE, GPUExtent3D{extent.width, extent.height, 1u}, GPU_FORMAT_BGRA8_SRGB});
 		gpu_context->swapchain_textures.push_back(GPUTexture{static_cast<u32>(gpu_context->textures.size() - 1)});
 		set_object_name(std::bit_cast<u64>(img), VK_OBJECT_TYPE_IMAGE, std::format("swapchain[{}]", swap_image_index++));
 	}
@@ -2868,7 +2868,7 @@ void gpu_swapchain_present(GPUQueue queue, GPUSemaphore sem)
 		gpu_check_result(result, "vkQueuePresentKHR");
 
 	if(result == VK_SUBOPTIMAL_KHR)
-		log::warn("vkQueuePresentKHR returned {}", string_VkResult(result));
+		log_warn("vkQueuePresentKHR returned %s", string_VkResult(result));
 }
 
 bool gpu_swapchain_set_present_mode(GPUPresentMode mode)

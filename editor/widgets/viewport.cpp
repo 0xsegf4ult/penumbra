@@ -8,9 +8,9 @@
 #include <penumbra/gpu.hpp>
 #include <penumbra/renderer.hpp>
 #include <penumbra/shader.hpp>
-#include <penumbra/math/transform.hpp>
+#include <penumbra/transform.h>
 #include <penumbra/ui.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
@@ -34,7 +34,7 @@ void Viewport::update_render_target(GPUTextureDescriptor* rt)
 	render_target = rt;
 }
 
-void Viewport::update_camera(const mat4& v, const mat4& p)
+void Viewport::update_camera(const Mat4f& v, const Mat4f& p)
 {
 	view = v;
 	proj = p;
@@ -72,14 +72,14 @@ void Viewport::on_draw()
 	if(tool != ViewportTool::Fly && ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Middle))
 	{
 		auto delta = input_get_mouse_delta();
-		auto rot = camera_transform.rotation;
+		auto rot = camera_transform.rot;
 
 		if(ImGui::IsKeyDown(ImGuiKey_LeftShift))
 		{
-			vec3 front = vector_world_forward * Quaternion::make_mat3(rot);
-			vec3 right = vec3::normalize(vec3::cross(front, vector_world_up)); 
+			Vec3f front = mat4f_muld(mat4f_from_quatf(rot), vec3f_world_forward());
+			Vec3f right = vec3f_normalize(vec3f_cross(front, vec3f_world_up())); 
 			
-			vec3 target_dir{0.0f};
+			Vec3f target_dir{0.0f, 0.0f, 0.0f};
 			if(delta.x < 0.0)
 				target_dir += right;
 			else if(delta.x > 0.0)
@@ -90,29 +90,27 @@ void Viewport::on_draw()
 			else if(delta.y > 0.0)
 				target_dir += front;
 
-			camera_transform.translation += (target_dir * 3.0f * ImGui::GetIO().DeltaTime);
+			camera_transform.pos += (target_dir * 3.0f * ImGui::GetIO().DeltaTime);
 		}
 		else
 		{
-			Quaternion yaw = Quaternion::from_axis_angle(vector_world_up, to_radians(-delta.x * 0.2f));
-			Quaternion pitch = Quaternion::from_axis_angle(vector_world_right, to_radians(-delta.y * 0.2f));
-			Quaternion new_rot = yaw * rot * pitch;
-			camera_transform.rotation = new_rot;
+			Quatf yaw = quatf_from_axis_angle(vec3f_world_up(), -delta.x * DEG2RAD * 0.2f);
+			Quatf pitch = quatf_from_axis_angle(vec3f_world_right(), -delta.y * DEG2RAD * 0.2f);
+			camera_transform.rot = quatf_normalize(quatf_mul(quatf_mul(yaw, rot), pitch)); 
 		}
 	}
 	else if(tool == ViewportTool::Fly)
 	{
-		auto rot = camera_transform.rotation;
+		auto rot = camera_transform.rot;
 		auto delta = input_get_mouse_delta();
 
-		Quaternion yaw = Quaternion::from_axis_angle(vector_world_up, to_radians(-delta.x * 0.2f));
-		Quaternion pitch = Quaternion::from_axis_angle(vector_world_right, to_radians(-delta.y * 0.2f));
-		Quaternion new_rot = yaw * rot * pitch;
-		camera_transform.rotation = new_rot;
+		Quatf yaw = quatf_from_axis_angle(vec3f_world_up(), -delta.x * DEG2RAD * 0.2f);
+		Quatf pitch = quatf_from_axis_angle(vec3f_world_right(), -delta.y * DEG2RAD * 0.2f);
+		camera_transform.rot = quatf_normalize(quatf_mul(quatf_mul(yaw, rot), pitch));;
 
-		vec3 target_dir {0.0f};
-		vec3 front = vector_world_forward * Quaternion::make_mat3(new_rot);
-		vec3 right = vec3::normalize(vec3::cross(front, vector_world_up));
+		Vec3f target_dir {0.0f, 0.0f, 0.0f};
+		Vec3f front = mat4f_muld(mat4f_from_quatf(camera_transform.rot), vec3f_world_forward());
+		Vec3f right = vec3f_normalize(vec3f_cross(front, vec3f_world_up()));
 		if(ImGui::IsKeyDown(ImGuiKey_W))
 			target_dir += front;
 		if(ImGui::IsKeyDown(ImGuiKey_S))
@@ -125,7 +123,7 @@ void Viewport::on_draw()
 		if(ImGui::IsKeyDown(ImGuiKey_Escape))
 			set_tool(ViewportTool::Translate);
 
-		camera_transform.translation += (target_dir * 3.0f * ImGui::GetIO().DeltaTime);
+		camera_transform.pos += (target_dir * 3.0f * ImGui::GetIO().DeltaTime);
 	}
 
 	transform_gizmo(g_root_x, g_root_y);
@@ -154,13 +152,13 @@ void Viewport::on_draw()
 	ImGui::PopStyleVar(2);
 }
 
-void Viewport::transform_gizmo(float root_x, float root_y)
+void Viewport::transform_gizmo(f32 root_x, f32 root_y)
 {
 	if(world->selected_entity == ecs::null)
 		return;
 
 	auto& transform = world->entities.get<Transform>(world->selected_entity);
-	mat4 obj_mtx = get_entity_world_matrix(world->entities, world->selected_entity);
+	Mat4f obj_mtx = get_entity_world_matrix(world->entities, world->selected_entity);
 
 	ImGuizmo::SetOrthographic(false);
 	ImGuizmo::SetDrawlist();
@@ -186,24 +184,25 @@ void Viewport::transform_gizmo(float root_x, float root_y)
 	}
 
 	bool snap = ImGui::IsKeyDown(ImGuiMod_Ctrl);
-	float snapping = 0.5f;
+	f32 snapping = 0.5f;
 	if(tool == ViewportTool::Rotate)
 		snapping = 45.0f;
 
-	vec3 snap_values{snapping};
+	Vec3f snap_values{snapping, snapping, snapping};
 
-	mat4 delta;
+	Mat4f delta;
 	ImGuizmo::Manipulate(&view[0][0], &proj[0][0], static_cast<ImGuizmo::OPERATION>(op), ImGuizmo::LOCAL, &obj_mtx[0][0], &delta[0][0], snap ? &snap_values.x : nullptr);
 	if(ImGuizmo::IsUsing())
 	{
-		auto [nt, nr, ns] = decompose(delta);
+		//FIXME: Mat4f decomposition
+	/*	auto [nt, nr, ns] = decompose(delta);
 		if(tool == ViewportTool::Translate)
 			transform.translation += nt;
 		else if(tool == ViewportTool::Rotate)
 			transform.rotation = transform.rotation * nr;
 		else if(tool == ViewportTool::Scale)
 			transform.scale = ns;
-
+*/
 		world->entities.emplace_or_replace<transform_dirty_t>(world->selected_entity);
 	}
 }
@@ -216,7 +215,7 @@ void Viewport::object_picking(GPUCommandBuffer cmd, visbuffer_data vb_data, u32 
 	{
 		GPUDevicePointer instances;
 		GPUDevicePointer output;
-		uvec2 picking_pos;
+		Vec2u picking_pos;
 		u32 visbuffer_tex;
 	} shader_data;
 	shader_data.instances = vb_data.instances;

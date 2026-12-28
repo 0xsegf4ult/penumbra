@@ -1,7 +1,7 @@
 #pragma once
 
 #include <penumbra/resource.hpp>
-#include <penumbra/types.hpp>
+#include <penumbra/base.h>
 
 namespace penumbra
 {

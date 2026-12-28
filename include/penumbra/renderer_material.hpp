@@ -1,9 +1,9 @@
 #pragma once
 
+#include <penumbra/base.h>
+#include <penumbra/gpu.hpp>
 #include <penumbra/resource_id.hpp>
 #include <penumbra/format/texture.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/types.hpp>
 #include <span>
 
 namespace penumbra
@@ -30,19 +30,19 @@ enum material_flags_t : u32
 
 struct material_factors
 {
-        vec4 albedo{1.0f};
-        float roughness{1.0f};
-        float metallic{1.0f};
-        float normal{1.0f};
-        float reflectivity{0.5f};
-        float alpha_cf{0.5f};
-        vec3 emissive{0.0f};
+        Vec4f albedo{1.0f, 1.0f, 1.0f, 1.0f};
+        f32 roughness{1.0f};
+        f32 metallic{1.0f};
+        f32 normal{1.0f};
+        f32 reflectivity{0.5f};
+        f32 alpha_cf{0.5f};
+        Vec3f emissive{0.0f, 0.0f, 0.0f};
 };
 
 struct clearcoat_info
 {
-        float factor{1.0f};
-        float roughness_factor{1.0f};
+        f32 factor{1.0f};
+        f32 roughness_factor{1.0f};
 };
 
 struct material_resource

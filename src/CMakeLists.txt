@@ -25,8 +25,8 @@ find_package(SDL3 REQUIRED)
 add_library(penumbra::engine ALIAS penumbra)
 
 target_compile_features(penumbra PUBLIC cxx_std_23)
-target_include_directories(penumbra PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(penumbra PUBLIC Tracy::TracyClient spdlog::spdlog ${PENUMBRA_CORE_LIBRARIES} EnTT::EnTT box3d::box3d imgui PRIVATE SDL3::SDL3 volk)
+target_include_directories(penumbra PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/external)
+target_link_libraries(penumbra PUBLIC Tracy::TracyClient ${PENUMBRA_CORE_LIBRARIES} EnTT::EnTT box3d::box3d imgui PRIVATE SDL3::SDL3 volk)
 target_sources(penumbra PRIVATE
 	audio/device.cpp
 	core/cmd.cpp
@@ -34,6 +34,7 @@ target_sources(penumbra PRIVATE
 	core/init.cpp
 	core/input.cpp
 	core/input_translate.cpp
+	core/log.cpp
 	core/memory.cpp
 	core/panic.cpp
 	core/vfs.cpp
