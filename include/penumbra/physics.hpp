@@ -41,7 +41,14 @@ enum physicsShapeType : u8
 	PHYSICS_SHAPE_BOX,
 	PHYSICS_SHAPE_HULL,
 	PHYSICS_SHAPE_MESH,
-	PHYSICS_SHAPE_COMPOUND
+	PHYSICS_SHAPE_COMPOUND,
+	PHYSICS_SHAPE_INVALID
+};
+
+struct collision_resource
+{
+	physicsShapeType shape;
+	Slice<u8> blob;
 };
 
 struct physicsBodyDesc
@@ -69,6 +76,9 @@ struct physicsCapsule
 	Vec3f center2;
 	f32 radius;
 };
+
+static_assert(sizeof(physicsCapsule) == sizeof(b3Capsule));
+
 
 struct physicsHull
 {
@@ -141,10 +151,7 @@ physicsCompoundData* physics_bake_compound(const physicsCompoundPart* parts, u32
 void physics_destroy_compound(physicsCompoundData* compound);
 
 // Destroys input compound shape
-usize physics_serialize_compound(physicsCompoundData* compound, u8* out_buffer, usize out_size);
+Slice<u8> physics_serialize_compound(Arena* arena, physicsCompoundData* compound);
 
-// Buffer must stay alive as long as the compound shape is in use
-// Buffer must be mutable
-const physicsCompoundData* physics_load_compound(u8* buffer, usize size);
 
 }

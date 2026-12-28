@@ -12,6 +12,7 @@ target_link_libraries(engine_asset_baker
 )
 target_sources(engine_asset_baker PRIVATE
 	asset_store.cpp
+	collision.cpp
 	geometry.cpp
 	manifest.cpp
 	material.cpp

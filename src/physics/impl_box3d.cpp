@@ -1,5 +1,7 @@
 #include <penumbra/physics.hpp>
 #include <penumbra/log.h>
+#include <penumbra/resource.hpp>
+#include <penumbra/format/collision.hpp>
 #include <box3d/box3d.h>
 
 #include <cstring>
@@ -11,10 +13,51 @@ namespace penumbra
 {
 
 static b3WorldId world;
+static Arena collision_data_arena;
 
 static void impl_box3d_log(const char* message)
 {
 	log_info("physics_box3d: %s", message);
+}
+
+constexpr static physicsShapeType blob_kind_to_shape(u32 kind)
+{
+	switch(format::collision_blob_kind(kind))
+	{
+	case format::collision_blob_kind::hull:
+		return PHYSICS_SHAPE_HULL;
+	case format::collision_blob_kind::mesh:
+		return PHYSICS_SHAPE_MESH;
+	case format::collision_blob_kind::compound:
+		return PHYSICS_SHAPE_COMPOUND;
+	default:
+		return PHYSICS_SHAPE_INVALID;
+	}
+}
+
+static bool collision_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
+{
+	(void)index;
+	if(!dependencies.empty())
+		return false;
+
+	format::collision_meta meta{};
+	if(!format::read_section_object(view, format::RESOURCE_SECTION_COLLISION_META, meta))
+		return false;
+
+	auto blob_size = meta.payload_bytes;
+	const auto blob_section = view.section(format::RESOURCE_SECTION_COLLISION_DATA);
+	Slice<u8> payload_dst = arena_push_slice<u8>(&collision_data_arena, blob_size);
+
+	memcpy(payload_dst.data, blob_section.data(), blob_size);
+
+	*(collision_resource*)out_buffer = 
+	{
+		.shape = blob_kind_to_shape(meta.kind),
+		.blob = payload_dst
+	};
+
+	return true;
 }
 
 void physics_init()
@@ -28,6 +71,10 @@ void physics_init()
 
 	b3Version ver = b3GetVersion();
 	log_info("physics: initialized backend Box3D v%u.%u.%u", ver.major, ver.minor, ver.revision);
+
+	resource_manager_register_pool(RESOURCE_TYPE_COLLISION, sizeof(collision_resource), 65536, collision_on_load, nullptr);
+
+	collision_data_arena = arena_alloc(16 * 1024 * 1024);
 }
 
 void physics_shutdown()
@@ -114,7 +161,7 @@ physicsShape physics_create_mesh(physicsBody body, const physicsShapeDesc& desc,
 physicsShape physics_create_compound(physicsBody body, const physicsShapeDesc& desc, const physicsCompoundData* compound)
 {
 	auto def = parse_shapedef(desc);
-	return b3CreateCompoundShape(body, &def, compound);
+	return b3CreateBakedCompoundShape(body, &def, compound);
 }
 
 void physics_world_cast_ray(Vec3f origin, Vec3f translation, physicsQueryFilter filter, physicsCastCallback callback, void* callback_context)
@@ -228,10 +275,22 @@ void physics_destroy_hull(physicsHullData* hull)
 
 physicsCompoundData* physics_bake_compound(const physicsCompoundPart* parts, u32 count)
 {
+	if(!count)
+	{
+		log_error("physics_bake_compound: called with no child shapes");
+		return nullptr;
+	}
+
 	std::vector<b3CompoundHullDef> hulls(count);
 
 	for(u32 i = 0; i < count; i++)
-	{
+	{	
+		if(!parts[i].hull)
+		{
+			log_error("physics_bake_compound: hull %u invalid", i);
+			return nullptr;
+		}
+
 		hulls[i].hull = parts[i].hull;
 		hulls[i].transform = b3Transform
 		{
@@ -259,25 +318,17 @@ void physics_destroy_compound(physicsCompoundData* compound)
 	b3DestroyCompound(compound);
 }
 
-size_t physics_serialize_compound(physicsCompoundData* compound, u8* out_buffer, size_t out_size)
+Slice<u8> physics_serialize_compound(Arena* arena, physicsCompoundData* compound)
 {
-	int byteCount = compound->byteCount;
-	if(byteCount > out_size)
-		return 0;
+	if(!compound || compound->byteCount <= 0)
+		return {};
 
-	u8* cmp_bytes = b3ConvertCompoundToBytes(compound);
-	memcpy(out_buffer, cmp_bytes, byteCount);
+	usize byteCount = (usize)compound->byteCount;
+	u8* dst = arena_push<u8>(arena, byteCount);
+	memcpy(dst, compound, byteCount);
+	
 	b3DestroyCompound(compound);
-	return byteCount;
-}
-
-const physicsCompoundData* physics_load_compound(u8* buffer, size_t size)
-{
-	const auto* raw = b3ConvertBytesToCompound(buffer, size);
-	if(!raw)
-		return nullptr;
-
-	return raw;
+	return {dst, byteCount};
 }
 
 }

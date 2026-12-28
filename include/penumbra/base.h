@@ -54,7 +54,7 @@ struct Slice {
 	constexpr T& operator[](usize i) const { return data[i]; }
 	constexpr T* begin() const { return data; }
 	constexpr T* end() const { return data + len; }
-	constexpr explicit operator bool() const { return len > 0; }
+	constexpr explicit operator bool() const { return data != nullptr && len > 0; }
 };
 
 using StringU8 = Slice<const u8>;

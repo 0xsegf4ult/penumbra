@@ -19,13 +19,22 @@ struct manifest_mesh_entry
 	Mat4f transform{mat4f_identity()};
 };
 
+enum manifest_shape_type : u32
+{
+	MANIFEST_SHAPE_NONE,
+	MANIFEST_SHAPE_SPHERE,
+	MANIFEST_SHAPE_CAPSULE,
+	MANIFEST_SHAPE_BOX,
+	MANIFEST_SHAPE_BLOB
+};
+
 struct manifest_physics_entry
 {
 	u32 shape_type{0};
 	std::string resource;
-	Vec3f center{};
+	Vec3f center{0.0f, 0.0f, 0.0f};
 	Quatf rotation{quatf_identity()};
-	Vec3f half_extent{};
+	Vec3f half_extent{0.0f, 0.0f, 0.0f};
 };
 
 struct manifest_entity_entry

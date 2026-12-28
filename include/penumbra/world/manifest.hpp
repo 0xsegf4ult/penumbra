@@ -42,6 +42,15 @@ struct world_staticmesh_entry
 
 static_assert(sizeof(world_staticmesh_entry) == 80, "world_staticmesh_entry layout changed");
 
+enum manifest_physics_shape_type : u32
+{
+	MANIFEST_SHAPE_NONE,
+	MANIFEST_SHAPE_BOX,
+	MANIFEST_SHAPE_SPHERE,
+	MANIFEST_SHAPE_CAPSULE,
+	MANIFEST_SHAPE_BLOB
+};
+
 struct world_physics_entry 
 {
 	u32 shape_type;

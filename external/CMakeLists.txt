@@ -8,7 +8,7 @@ FetchContent_MakeAvailable(spdlog)
 
 add_subdirectory("imgui")
 
-FetchContent_Declare(box3d GIT_REPOSITORY https://github.com/erincatto/box3d.git GIT_TAG v0.1.0)
+FetchContent_Declare(box3d GIT_REPOSITORY https://github.com/erincatto/box3d.git GIT_TAG 804557eb957ae77454c33f09b34a23bd4ffb0708)
 FetchContent_MakeAvailable(box3d)
 
 FetchContent_Declare(entt URL https://github.com/skypjack/entt/archive/refs/tags/v3.16.0.zip)
