@@ -69,7 +69,11 @@ u32 vec3f_to_oct_snorm(Vec3f input)
 
 float encode_diamond(Vec2f p)
 {
-	const f32 x = p.x / (std::abs(p.x) + std::abs(p.y));
+	const f32 sum = std::abs(p.x) + std::abs(p.y);
+	if(!std::isfinite(sum) || sum <= 1e-12f)
+		return 0.5f;
+
+	const f32 x = p.x / sum;
 
 	auto sgn = [](f32 v) -> f32
 	{
@@ -101,6 +105,81 @@ u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 		fbits &= (~1u);
 
 	return fbits;
+}
+
+bool tangent_is_valid(const Vec4f& tan)
+{
+	if(!std::isfinite(tan.x) || !std::isfinite(tan.y) || !std::isfinite(tan.z) || !std::isfinite(tan.w))
+		return false;
+
+	return vec3f_dot(tan.xyz, tan.xyz) > 1e-12f;
+}
+
+void generate_missing_tangents(std::vector<geometry_vertex>& vertices, std::span<const u32> indices)
+{
+	const usize vertex_count = vertices.size();
+	std::vector<Vec3f> tangent_sum(vertex_count, Vec3f{0.0f, 0.0f, 0.0f});
+	std::vector<Vec3f> bitangent_sum(vertex_count, Vec3f{0.0f, 0.0f, 0.0f});
+
+	for(usize i = 0; i + 2 < indices.size(); i += 3)
+	{
+		const u32 i0 = indices[i];
+		const u32 i1 = indices[i + 1];
+		const u32 i2 = indices[i + 2];
+		const geometry_vertex& v0 = vertices[i0];
+		const geometry_vertex& v1 = vertices[i1];
+		const geometry_vertex& v2 = vertices[i2];
+
+		const Vec3f e1 = v1.pos - v0.pos;
+		const Vec3f e2 = v2.pos - v0.pos;
+		const Vec2f duv1{v1.uv.x - v0.uv.x, v1.uv.y - v0.uv.y};
+		const Vec2f duv2{v2.uv.x - v0.uv.x, v2.uv.y - v0.uv.y};
+
+		const f32 det = duv1.x * duv2.y - duv2.x * duv1.y;
+		if(std::abs(det) <= 1e-12f)
+			continue;
+
+		const f32 inv_det = 1.0f / det;
+		const Vec3f tangent = (e1 * duv2.y - e2 * duv1.y) * inv_det;
+		const Vec3f bitangent = (e2 * duv1.x - e1 * duv2.x) * inv_det;
+
+		tangent_sum[i0] += tangent;
+		tangent_sum[i1] += tangent;
+		tangent_sum[i2] += tangent;
+
+		bitangent_sum[i0] += bitangent;
+		bitangent_sum[i1] += bitangent;
+		bitangent_sum[i2] += bitangent;
+	}
+
+	for(usize i = 0; i < vertex_count; i++)
+	{
+		if(tangent_is_valid(vertices[i].tan))
+			continue;
+
+		Vec3f n = vec3f_normalize(vertices[i].nrm);
+		if(vec3f_dot(n, n) <= 1e-12f)
+			n = Vec3f{0.0f, 0.0f, 1.0f};
+
+		Vec3f t = tangent_sum[i] - n * vec3f_dot(n, tangent_sum[i]);
+		const f32 t_len_sq = vec3f_dot(t, t);
+		if(t_len_sq > 1e-12f)
+		{
+			t = t / std::sqrt(t_len_sq);
+		}
+		else
+		{
+			if(std::abs(n.y) > std::abs(n.z))
+				t = Vec3f{n.y, -n.x, 0.0f};
+			else
+				t = Vec3f{n.z, 0.0f, -n.x};
+			t = vec3f_normalize(t);
+		}
+
+		const Vec3f b = bitangent_sum[i] - n * vec3f_dot(n, bitangent_sum[i]);
+		const f32 handedness = vec3f_dot(vec3f_cross(n, t), b) < 0.0f ? -1.0f : 1.0f;
+		vertices[i].tan = Vec4f{t, handedness};
+	}
 }
 
 std::vector<geometry_vertex> geometry_prepare(std::vector<geometry_vertex>& vertices, std::vector<u32>& indices)
@@ -193,6 +272,18 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 		error = "primitive has no triangles";
 		return false;
 	}
+
+	bool needs_tangents = false;
+	for(const auto& vertex : vertices)
+	{
+		if(!tangent_is_valid(vertex.tan))
+		{
+			needs_tangents = true;
+			break;
+		}
+	}
+	if(needs_tangents)
+		generate_missing_tangents(vertices, indices);
 
 	auto remap_vertices = geometry_prepare(vertices, indices);
 

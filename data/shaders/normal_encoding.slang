@@ -71,6 +71,9 @@ float3 oct_to_float3(uint p)
 
 float2 decode_diamond(float p)
 {
+	if(!(p >= 0.0 && p <= 1.0))
+		return float2(1.0, 0.0);
+
 	float2 v;
 
 	float p_sign = sign(p - 0.5);
@@ -103,7 +106,11 @@ float4 decode_tangent(float3 normal, float p)
 
 float encode_diamond(float2 p)
 {
-	float x = p.x / (abs(p.x) + abs(p.y));
+	float sum = abs(p.x) + abs(p.y);
+	if(!(sum > 1e-12))
+		return 0.5;
+
+	float x = p.x / sum;
 	
 	float py_sign = sign(p.y);
 	return -py_sign * 0.25 * x + 0.5 + py_sign * 0.25;

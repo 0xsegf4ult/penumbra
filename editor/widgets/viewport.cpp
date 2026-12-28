@@ -17,7 +17,7 @@ namespace penumbra
 
 Viewport::Viewport(GPUTextureDescriptor* rt, WorldState* ws) : Widget("Viewport", ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse), render_target{rt}, world{ws}
 {
-	vb_picking_cs = gpu_create_compute_pipeline(load_shader("shaders/visbuffer_picking"));
+	vb_picking_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/visbuffer_picking"));
 	gpu_set_pipeline_debug_name(vb_picking_cs, "visbuffer_picking");
 	picking_buffer = gpu_allocate_memory(sizeof(uint32_t), GPU_MEMORY_READBACK, GPU_BUFFER_STORAGE);
 	renderer_hook_visbuffer([this](GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index){object_picking(cmd, vb_data, frame_index);});
