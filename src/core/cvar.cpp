@@ -1,13 +1,22 @@
-#include <penumbra/cvar.hpp>
+#include <penumbra/cvar.h>
 #include <penumbra/base.h>
-#include <string_view>
-#include <charconv>
-#include <cstring>
+
+#include <stdlib.h>
 
 namespace penumbra
 {
 
 static cvar_t* cvarlist = nullptr;
+
+static bool parse_cstr(String str, char* buffer, usize capacity)
+{
+	if(str.len == 0 || str.len >= capacity)
+		return false;
+
+	memcpy(buffer, str.data, str.len);
+	buffer[str.len] = '\0';
+	return true;
+}
 
 void cvar_register(cvar_t* cvar)
 {
@@ -46,7 +55,7 @@ void cvar_register(cvar_t* cvar)
 	}
 }
 
-cvar_t* cvar_get(std::string_view name)
+cvar_t* cvar_get(String name)
 {
 	cvar_t* cur = cvarlist;
 	while(cur)
@@ -65,10 +74,10 @@ void cvar_set(cvar_t* cvar, u64 value)
 	switch(cvar->type)
 	{
 	case CVAR_TYPE_INT:
-		cvar->int_v = static_cast<int>(value);
+		cvar->int_v = static_cast<s32>(value);
 		break;
 	case CVAR_TYPE_FLOAT:
-		std::memcpy(&cvar->float_v, &value, sizeof(float));
+		memcpy(&cvar->float_v, &value, sizeof(f32));
 		break;
 	case CVAR_TYPE_STRING:
 		break;
@@ -78,29 +87,37 @@ void cvar_set(cvar_t* cvar, u64 value)
 		cvar->callback(cvar);
 }
 
-void cvar_set_string(cvar_t* cvar, std::string_view str)
+void cvar_set_string(cvar_t* cvar, String str)
 {
 	switch(cvar->type)
 	{
 	case CVAR_TYPE_INT:
 	{
-		int value = 0;
-		auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), value);
-		if(ec == std::errc())
-			cvar->int_v = value;
-		else if(str == "true" || str == "TRUE" || str == "True")
-			cvar->int_v = 1;
-		else if(str == "false" || str == "FALSE" || str == "False")
-			cvar->int_v = 0;
+		char buffer[64];
+		if(parse_cstr(str, buffer, sizeof(buffer)))
+		{
+			char* end = nullptr;
+			const long parsed = strtol(buffer, &end, 10);
+			if(end != buffer)
+				cvar->int_v = static_cast<s32>(parsed);
+			else if(str == "true" || str == "TRUE" || str == "True")
+				cvar->int_v = 1;
+			else if(str == "false" || str == "FALSE" || str == "False")
+				cvar->int_v = 0;
+		}
 
 		break;
 	}
 	case CVAR_TYPE_FLOAT:
 	{
-		float value = 0.0f;
-		auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), value);
-		if(ec == std::errc())
-			cvar->float_v = value;
+		char buffer[64];
+		if(parse_cstr(str, buffer, sizeof(buffer)))
+		{
+			char* end = nullptr;
+			const f32 parsed = strtof(buffer, &end);
+			if(end != buffer)
+				cvar->float_v = parsed;
+		}
 
 		break;
 	}

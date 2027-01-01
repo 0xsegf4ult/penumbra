@@ -12,24 +12,24 @@
 #include <widgets/viewport.hpp>
 #include <widgets/scenegraph.hpp>
 
-#include <penumbra/cvar.hpp>
-#include <penumbra/gpu.hpp>
+#include <penumbra/cvar.h>
+#include <penumbra/gpu.h>
 #include <penumbra/log.h>
 #include <penumbra/math.h>
 #include <penumbra/transform.h>
-#include <penumbra/physics.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/window.hpp>
-#include <penumbra/ui.hpp>
+#include <penumbra/physics.h>
+#include <penumbra/renderer.h>
+#include <penumbra/resource.h>
+#include <penumbra/window.h>
+#include <penumbra/ui.h>
 #include <penumbra/anim.hpp>
-#include <penumbra/world/manifest.hpp>
+#include <penumbra/vfs.h>
+#include <penumbra/file.h>
+#include <penumbra/world/manifest.h>
 
 #include <tracy/Tracy.hpp>
 
-#include <filesystem>
-#include <format>
-#include <memory>
+#include <math.h>
 
 namespace penumbra
 {
@@ -37,50 +37,69 @@ namespace penumbra
 namespace
 {
 
-vfs_path resolve_manifest_input(const vfs_path& input)
+String manifest_path_for_package(Arena* arena, String input)
 {
-	const std::string raw = input.string();
-	const auto scheme_pos = raw.find("://");
-	if(scheme_pos != std::string::npos)
+	const String stem = vfs_path_stem(arena, input);
+	return str_pushf(arena, STR_PRI "://world.manifest", STR_FMT(stem));
+}
+
+bool string_ends_with(String str, String suffix)
+{
+	if(str.len < suffix.len)
+		return false;
+	return memcmp(str.data + str.len - suffix.len, suffix.data, suffix.len) == 0;
+}
+
+String resolve_manifest_input(Arena* arena, String input)
+{
+	const String raw = input;
+	usize scheme_pos = STR_NPOS;
+	for(usize i = 0; i + 2 < raw.len; i++)
 	{
-		const std::string package = raw.substr(0, scheme_pos);
-		if(!package.empty())
+		if(raw.data[i] == ':' && raw.data[i + 1] == '/' && raw.data[i + 2] == '/')
 		{
-			std::error_code ec;
-			const vfs_path pkg = vfs_path{package + ".pkg"};
-			if(std::filesystem::is_regular_file(pkg, ec))
+			scheme_pos = i;
+			break;
+		}
+	}
+
+	if(scheme_pos != STR_NPOS)
+	{
+		const String package{raw.data, scheme_pos};
+		if(package.len > 0)
+		{
+			const String pkg = str_pushf(arena, STR_PRI ".pkg", STR_FMT(package));
+			if(file_is_regular(pkg))
 				vfs_mount(pkg);
 		}
 		return input;
 	}
 
-	std::error_code ec;
-	if(input.extension() == ".pkg")
+	if(string_ends_with(raw, ".pkg"))
 	{
 		vfs_mount(input);
-		return vfs_path{input.stem().string() + "://world.manifest"};
+		return manifest_path_for_package(arena, input);
 	}
 
 	// Accept a bare package stem such as "qmv2_arena" as well as a .pkg path.
-	vfs_path package = input;
-	package += ".pkg";
-	if(std::filesystem::is_regular_file(package, ec))
+	const String package = str_pushf(arena, STR_PRI ".pkg", STR_FMT(input));
+	if(file_is_regular(package))
 	{
 		vfs_mount(package);
-		return vfs_path{input.stem().string() + "://world.manifest"};
+		return manifest_path_for_package(arena, input);
 	}
 
-	if(std::filesystem::is_directory(input, ec))
+	if(path_is_directory(input))
 	{
-		const vfs_path manifest = input / "world.manifest";
-		if(std::filesystem::is_regular_file(manifest, ec))
+		const String manifest = str_pushf(arena, STR_PRI "/world.manifest", STR_FMT(input));
+		if(file_is_regular(manifest))
 			return manifest;
 	}
 
 	return input;
 }
 
-u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, const vfs_path& manifest_path)
+u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, String manifest_path)
 {
 	u32 loaded = 0;
 
@@ -88,30 +107,30 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 	{
 		const world_staticmesh_entry& entry = manifest.meshes[i];
 
-		const std::string_view geometry_ref = world_manifest_path(manifest, entry.geometry);
-		if(geometry_ref.empty())
+		const String geometry_ref = world_manifest_path(manifest, entry.geometry);
+		if(geometry_ref.len == 0)
 		{
 			log_error("editor: manifest mesh %u has an empty geometry path", i);
 			continue;
 		}
 
-		const vfs_path geometry_path = vfs_resolve_relative(manifest_path, geometry_ref);
+		const String geometry_path = vfs_resolve_relative(world.arena, manifest_path, geometry_ref);
 		const ResourceID geometry_id = resource_manager_load(geometry_path);
 		if(!resource_manager_get(geometry_id, RESOURCE_TYPE_GEOMETRY))
 		{
-			log_error("editor: failed to load manifest mesh %u geometry [%s]", i, geometry_ref);
+			log_error("editor: failed to load manifest mesh %u geometry [" STR_PRI "]", i, STR_FMT(geometry_ref));
 			continue;
 		}
 
 		ResourceID material_id{};
-		const std::string_view material_ref = world_manifest_path(manifest, entry.material);
-		if(!material_ref.empty())
+		const String material_ref = world_manifest_path(manifest, entry.material);
+		if(material_ref.len != 0)
 		{
-			const vfs_path material_path = vfs_resolve_relative(manifest_path, material_ref);
+			const String material_path = vfs_resolve_relative(world.arena, manifest_path, material_ref);
 			material_id = resource_manager_load(material_path);
 			if(!resource_manager_get(material_id, RESOURCE_TYPE_MATERIAL))
 			{
-				log_warn("editor: failed to load manifest mesh %u material [%s]", i, material_ref);
+				log_warn("editor: failed to load manifest mesh %u material [" STR_PRI "]", i, STR_FMT(material_ref));
 				material_id = ResourceID{};
 			}
 		}
@@ -131,7 +150,7 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 
 		//FIXME: mat4f decompose
 		/*const auto [translation, rotation, scale] = decompose(entry.transform);
-		const ecs::entity entity = world.spawn(std::format("mesh_{}", i));
+		const ecs::entity entity = world.spawn(str_pushf(arena, "mesh_%u", i));
 		world.entities.get<Transform>(entity) = Transform{translation, rotation, scale};
 		add_entity_as_child(world.entities, world.root, entity);
 		world.entities.emplace<render_object_component>(entity, geometry_id, material_id, renderer_id);*/
@@ -143,24 +162,22 @@ u32 load_manifest_meshes(WorldState& world, const world_manifest& manifest, cons
 
 }
 
-Editor::Editor(window_t wnd, WorldState* ws, int argc, const char** argv) : window{wnd}, world{ws}
+Editor::Editor(window_t wnd, WorldState* ws, Arena* arena, int argc, const char** argv)
+	: window{wnd}, world{ws}, arena{arena},
+	  widget_viewport{&framebuffer, ws},
+	  widget_scenegraph{ws},
+	  widget_inspector{ws},
+	  widget_console{arena}
 {
-	imgui_add_hook([this](){draw_ui();});
+	imgui_add_hook([](void* userdata){ static_cast<Editor*>(userdata)->draw_ui(); }, this);
 
 	create_rendertarget();
-	widgets.push_back(std::make_unique<Viewport>(&framebuffer, world));
-	widget_viewport = reinterpret_cast<Viewport*>(widgets.back().get());
 
-	widgets.push_back(std::make_unique<ScenegraphView>(world));
-	widgets.push_back(std::make_unique<Inspector>(world));
-	widgets.push_back(std::make_unique<ConsoleWidget>());
-	console = reinterpret_cast<ConsoleWidget*>(widgets.back().get());	
-
-	vfs_path def_prefab = "bistrov2";
+	String def_prefab = "bistrov2";
 	if(argc >= 2)
-		def_prefab = argv[1];
+		def_prefab = str_from_cstr(argv[1]);
 
-	const vfs_path manifest_path = resolve_manifest_input(def_prefab);
+	const String manifest_path = resolve_manifest_input(arena, def_prefab);
 	const world_manifest manifest = world_load_manifest(manifest_path);
 	if(manifest.meshes)
 	{
@@ -187,7 +204,7 @@ void Editor::variable_update(double dt)
 {
 	ZoneScoped;
 
-	auto vp_size = widget_viewport->get_size();
+	auto vp_size = widget_viewport.widget.get_size();
 	if(vp_size.x && vp_size.y)
 	{
 		renderer_update_render_resolution(vp_size);
@@ -204,7 +221,7 @@ void Editor::variable_update(double dt)
 		}
 	}
 
-	widget_viewport->update_render_target(&framebuffer);
+	widget_viewport.update_render_target(&framebuffer);
 	renderer_set_output_rendertarget(framebuffer_tex);
 
 	world->update_transforms();
@@ -254,21 +271,21 @@ void Editor::variable_update(double dt)
 			
 			for(auto& channel : anim->channels)
 			{
-				for(u32 i = 0u; i < channel.timestamps.size() - 1; i++)
+				for(u32 i = 0u; i + 1 < channel.timestamps.len; i++)
 				{
-					if((anim_c->cur_time >= channel.timestamps[i]) && (anim_c->cur_time <= channel.timestamps[i + 1]))
+					if((anim_c->cur_time >= channel.timestamps.data[i]) && (anim_c->cur_time <= channel.timestamps.data[i + 1]))
 					{
-						f32 a = (anim_c->cur_time - channel.timestamps[i]) / (channel.timestamps[i + 1] / channel.timestamps[i]);
+						f32 a = (anim_c->cur_time - channel.timestamps.data[i]) / (channel.timestamps.data[i + 1] / channel.timestamps.data[i]);
 						switch(channel.path)
 						{
 						case ANIM_PATH_TRANSLATION:
-							tmp_bone_ls[channel.bone].pos = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data())[i], reinterpret_cast<Vec3f*>(channel.values.data())[i + 1], a);
+							tmp_bone_ls[channel.bone].pos = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data)[i], reinterpret_cast<Vec3f*>(channel.values.data)[i + 1], a);
 							break;
 						case ANIM_PATH_ROTATION:
-							tmp_bone_ls[channel.bone].rot = quatf_nlerp(reinterpret_cast<Quatf*>(channel.values.data())[i], reinterpret_cast<Quatf*>(channel.values.data())[i + 1], a);
+							tmp_bone_ls[channel.bone].rot = quatf_nlerp(reinterpret_cast<Quatf*>(channel.values.data)[i], reinterpret_cast<Quatf*>(channel.values.data)[i + 1], a);
 							break;
 						case ANIM_PATH_SCALE:
-							tmp_bone_ls[channel.bone].scale = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data())[i], reinterpret_cast<Vec3f*>(channel.values.data())[i + 1], a);
+							tmp_bone_ls[channel.bone].scale = vec3f_lerp(reinterpret_cast<Vec3f*>(channel.values.data)[i], reinterpret_cast<Vec3f*>(channel.values.data)[i + 1], a);
 							break;
 						}
 					}
@@ -294,6 +311,8 @@ void Editor::variable_update(double dt)
 void Editor::draw_ui()
 {
 	ZoneScoped;
+
+	ui::draw_debug_tools();
 
 	auto window_flags =
 		ImGuiWindowFlags_MenuBar		|
@@ -321,8 +340,10 @@ void Editor::draw_ui()
 
 	menubar_draw();
 
-	for(auto& widget : widgets)
-		widget->draw();
+	widget_draw(widget_viewport.widget);
+	widget_draw(widget_scenegraph.widget);
+	widget_draw(widget_inspector.widget);
+	widget_draw(widget_console.widget);
 
 	ImGui::End();
 }
@@ -337,17 +358,17 @@ void Editor::menubar_draw()
 
 		if(ImGui::BeginMenu("Tools"))
 		{
-			auto tool = widget_viewport->get_tool();
+			auto tool = widget_viewport.get_tool();
 			if(ImGui::MenuItem("Grab", "G", tool == ViewportTool::Translate))
-				widget_viewport->set_tool(ViewportTool::Translate);
+				widget_viewport.set_tool(ViewportTool::Translate);
 			if(ImGui::MenuItem("Rotate", "R", tool == ViewportTool::Rotate))
-				widget_viewport->set_tool(ViewportTool::Rotate);
+				widget_viewport.set_tool(ViewportTool::Rotate);
 			if(ImGui::MenuItem("Scale", "S", tool == ViewportTool::Scale))
-				widget_viewport->set_tool(ViewportTool::Scale);
+				widget_viewport.set_tool(ViewportTool::Scale);
 
 			if(ImGui::MenuItem("Fly", "Y", tool == ViewportTool::Fly))
 			{
-				widget_viewport->set_tool(ViewportTool::Fly);			
+				widget_viewport.set_tool(ViewportTool::Fly);			
 			}	
 
 			ImGui::EndMenu();
@@ -433,9 +454,9 @@ void Editor::menubar_draw()
 
 		if(ImGui::BeginMenu("View"))
 		{
-			if(ImGui::MenuItem("Console", "~", console->is_open()))
+			if(ImGui::MenuItem("Console", "~", widget_console.is_open()))
 			{
-				console->set_open(!console->is_open());
+				widget_console.set_open(!widget_console.is_open());
 			}
 			ImGui::EndMenu();
 		}
@@ -472,7 +493,7 @@ void Editor::update_main_camera()
 
 	const float near = camera.near_plane;
 
-	const float focal_length = 1.0f / std::tan(camera.vertical_fov * DEG2RAD / 2.0f);
+	const float focal_length = 1.0f / tanf(camera.vertical_fov * DEG2RAD / 2.0f);
 	const float aspect_ratio = static_cast<f32>(res.w) / static_cast<f32>(res.h);
 	const float x = focal_length / aspect_ratio;
 	const float y = -focal_length;
@@ -494,7 +515,7 @@ void Editor::update_main_camera()
 	};
 
 	renderer_update_camera(cam_data);
-	widget_viewport->update_camera(cam_data.view, cam_data.proj);
+	widget_viewport.update_camera(cam_data.view, cam_data.proj);
 }	
 
 void Editor::update_env()

@@ -2,13 +2,11 @@
 
 #include <penumbra/base.h>
 #include <penumbra/math.h>
-#include <penumbra/resource_id.hpp>
+#include <penumbra/resource_id.h>
 
-namespace penumbra
-{
+namespace penumbra {
 
-enum geometry_vertex_format : u32
-{
+enum geometry_vertex_format : u32 {
         VERTEX_FORMAT_STATIC,
         VERTEX_FORMAT_SKINNED
 };
@@ -18,14 +16,12 @@ using geom_uv_format = Vec2f;
 using geom_nor_tan_format = u64;
 using geom_index_format = u8;
 
-struct geom_lod_format
-{
+struct geom_lod_format {
         u32 cluster_offset;
         u32 cluster_count;
 };
 
-struct geom_cluster_format
-{
+struct geom_cluster_format {
         s32 vertex_offset;
         u32 vertex_count;
         u32 index_offset;
@@ -35,8 +31,7 @@ struct geom_cluster_format
         Vec4f cone;
 };
 
-struct geom_skinned_format
-{
+struct geom_skinned_format {
         Vec3f pos;
         float enc_tangent;
         Vec2f uv;
@@ -53,8 +48,7 @@ static_assert(sizeof(geom_lod_format) == 8, "geom_lod_format layout changed");
 static_assert(sizeof(geom_cluster_format) == 48, "geom_cluster_format layout changed");
 static_assert(sizeof(geom_skinned_format) == 48, "geom_skinned_format layout changed");
 
-struct geometry_resource
-{
+struct geometry_resource {
         u32 vertex_offset;
         u32 vertex_count;
         u32 index_offset;
@@ -69,8 +63,7 @@ struct geometry_resource
         bool skinned_vertex;
 };
 
-struct geometry_import_desc
-{
+struct geometry_import_desc {
 	const geom_position_format* vertex_pos{nullptr};
 	const geom_uv_format* vertex_uv{nullptr};
 	const geom_nor_tan_format* vertex_nor_tan{nullptr};

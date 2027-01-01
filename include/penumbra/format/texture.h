@@ -1,23 +1,20 @@
 #pragma once
 
-#include <penumbra/resource_format.hpp>
+#include <penumbra/resource_format.h>
 
-namespace penumbra::format
-{
+namespace penumbra::format {
 
 constexpr u16 texture_schema_version = 1;
 constexpr u32 invalid_texture_layer = ~0u;
 
-enum class texture_dimension : u32
-{
+enum class texture_dimension : u32 {
 	d2 = 0,
 	d2_array = 1,
 	d3 = 2,
 	cube = 3
 };
 
-enum class texture_format : u32
-{
+enum class texture_format : u32 {
 	undefined = 0,
 	r8_unorm,
 	rg8_unorm,
@@ -39,8 +36,7 @@ enum class texture_format : u32
 	count
 };
 
-struct texture_meta
-{
+struct texture_meta {
 	u32 dimension;
 	u32 format;
 	u32 width;
@@ -53,8 +49,7 @@ struct texture_meta
 
 static_assert(sizeof(texture_meta) == 32, "texture_meta layout changed");
 
-struct texture_subresource
-{
+struct texture_subresource {
 	u32 mip;
 	u32 layer;
 	u32 width;

@@ -1,20 +1,12 @@
 #include <import/resource.hpp>
-#include <penumbra/resource_id.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/renderer_geometry.hpp>
+#include <penumbra/resource_id.h>
+#include <penumbra/renderer.h>
+#include <penumbra/renderer_geometry.h>
 #include <penumbra/base.h>
+#include <penumbra/math.h>
 #include <penumbra/transform.h>
 
 #include <meshoptimizer.h>
-
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <cmath>
-#include <string>
-#include <vector>
-
-using std::memcpy;
 
 namespace penumbra
 {
@@ -28,17 +20,17 @@ u32 vec3f_to_oct_snorm(Vec3f input)
 {
 	u16 projected[2];
 
-	const f32 invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
+	const f32 invl1norm = (1.0f) / (f32_abs(input.x) + f32_abs(input.y) + f32_abs(input.z));
 
 	auto packSnorm16 = [](f32 f) -> u16 
 	{
-		return static_cast<u16>(std::round(std::clamp(f, -1.0f, 1.0f) * 32767.0f));
+		return static_cast<u16>(roundf(f32_clamp(f, -1.0f, 1.0f) * 32767.0f));
 	};
 
 	if(input.z < 0.0f)
 	{
-		projected[0] = packSnorm16((1.0f - std::abs(input.y * invl1norm)) * signNotZero(input.x));
-		projected[1] = packSnorm16((1.0f - std::abs(input.x * invl1norm)) * signNotZero(input.y));
+		projected[0] = packSnorm16((1.0f - f32_abs(input.y * invl1norm)) * signNotZero(input.x));
+		projected[1] = packSnorm16((1.0f - f32_abs(input.x * invl1norm)) * signNotZero(input.y));
 	}
 	else
 	{
@@ -51,7 +43,7 @@ u32 vec3f_to_oct_snorm(Vec3f input)
 
 f32 encode_diamond(Vec2f p)
 {
-	const f32 x = p.x / (std::abs(p.x) + std::abs(p.y));
+	const f32 x = p.x / (f32_abs(p.x) + f32_abs(p.y));
 
 	auto sgn = [](f32 v) -> f32
 	{
@@ -65,7 +57,7 @@ f32 encode_diamond(Vec2f p)
 u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 {
 	Vec3f t1;
-	if(std::abs(normal.y) > std::abs(normal.z))
+	if(f32_abs(normal.y) > f32_abs(normal.z))
 		t1 = Vec3f{normal.y, -normal.x, 0.0f};
 	else
 		t1 = Vec3f{normal.z, 0.0f, -normal.x};
@@ -76,7 +68,8 @@ u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 	const Vec2f packed_tangent = Vec2f(vec3f_dot(tangent, nt1), vec3f_dot(tangent, t2));
 	const f32 diamond = encode_diamond(packed_tangent);
 
-	u32 fbits = std::bit_cast<u32>(diamond);
+	u32 fbits = 0;
+	memcpy(&fbits, &diamond, sizeof(fbits));
 	if(flip)
 		fbits |= 1u;
 	else
@@ -85,45 +78,71 @@ u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 	return fbits;
 }
 
-std::vector<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx)
+Array<geometry_full_vertex> geometry_prepare(geometry_import_context& ctx)
 {
-	std::vector<geometry_full_vertex> remap_vertices;
-	std::vector<u32> remap_table(ctx.indices.size());
-	usize vertex_count = meshopt_generateVertexRemap(remap_table.data(), ctx.indices.data(), ctx.indices.size(), ctx.vertices.data(), ctx.vertices.size(), sizeof(geometry_full_vertex));
+	Array<geometry_full_vertex> remap_vertices{};
+	if(ctx.indices.len == 0 || ctx.vertices.len == 0)
+		return remap_vertices;
 
-	meshopt_remapIndexBuffer(ctx.indices.data(), ctx.indices.data(), ctx.indices.size(), remap_table.data());
-	remap_vertices.resize(vertex_count);
-	meshopt_remapVertexBuffer(remap_vertices.data(), ctx.vertices.data(), ctx.vertices.size(), sizeof(geometry_full_vertex), remap_table.data());
+	u32* remap_table = arena_push<u32>(ctx.arena, ctx.indices.len);
+	usize vertex_count = meshopt_generateVertexRemap(
+		remap_table,
+		ctx.indices.data,
+		ctx.indices.len,
+		ctx.vertices.data,
+		ctx.vertices.len,
+		sizeof(geometry_full_vertex));
 
-	meshopt_optimizeVertexCache(ctx.indices.data(), ctx.indices.data(), ctx.indices.size(), remap_vertices.size());
-	meshopt_optimizeOverdraw(ctx.indices.data(), ctx.indices.data(), ctx.indices.size(), &remap_vertices[0].pos.x, remap_vertices.size(), sizeof(geometry_full_vertex), 1.01f);
-	meshopt_optimizeVertexFetch(remap_vertices.data(), ctx.indices.data(), ctx.indices.size(), remap_vertices.data(), remap_vertices.size(), sizeof(geometry_full_vertex));
+	meshopt_remapIndexBuffer(ctx.indices.data, ctx.indices.data, ctx.indices.len, remap_table);
+	remap_vertices = array_init<geometry_full_vertex>(ctx.arena, vertex_count);
+	remap_vertices.len = vertex_count;
+	meshopt_remapVertexBuffer(
+		remap_vertices.data,
+		ctx.vertices.data,
+		ctx.vertices.len,
+		sizeof(geometry_full_vertex),
+		remap_table);
+
+	meshopt_optimizeVertexCache(ctx.indices.data, ctx.indices.data, ctx.indices.len, remap_vertices.len);
+	meshopt_optimizeOverdraw(ctx.indices.data, ctx.indices.data, ctx.indices.len, &remap_vertices.data[0].pos.x, remap_vertices.len, sizeof(geometry_full_vertex), 1.01f);
+	meshopt_optimizeVertexFetch(remap_vertices.data, ctx.indices.data, ctx.indices.len, remap_vertices.data, remap_vertices.len, sizeof(geometry_full_vertex));
 
 	return remap_vertices;
 }
 
-ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<const geometry_full_lod> lods,
-                                      std::vector<geometry_full_vertex>& remap_vertices)
+ResourceID geometry_meshletize_import(geometry_import_context& ctx, Slice<const geometry_full_lod> lods,
+                                      Array<geometry_full_vertex>& remap_vertices)
 {
-	std::array<std::vector<meshopt_Meshlet>, geometry_max_lod_count> lod_clusters;
-	std::array<std::vector<u32>, geometry_max_lod_count> lod_cluster_vertices;
-	std::array<std::vector<u8>, geometry_max_lod_count> lod_cluster_triangles;
-	std::array<u32, geometry_max_lod_count> lod_cluster_counts;
+	meshopt_Meshlet* lod_clusters[geometry_max_lod_count]{};
+	u32* lod_cluster_vertices[geometry_max_lod_count]{};
+	u8* lod_cluster_triangles[geometry_max_lod_count]{};
+	u32 lod_cluster_counts[geometry_max_lod_count]{};
 
 	const u32 max_vertices = 64u;
 	const u32 max_triangles = 96u;
 	const f32 cone_weight = 0.25f;
 
-	for(u32 l = 0; l < lods.size(); l++)
+	for(usize l = 0; l < lods.len; l++)
 	{
-		auto ccount = meshopt_buildMeshletsBound(lods[l].index_count, max_vertices, max_triangles);
-		lod_clusters[l].resize(ccount);
-		lod_cluster_vertices[l].resize(ccount * max_vertices);
-		lod_cluster_triangles[l].resize(ccount * max_triangles * 3);
+		usize ccount = meshopt_buildMeshletsBound(lods[l].index_count, max_vertices, max_triangles);
+		lod_clusters[l] = arena_push<meshopt_Meshlet>(ctx.arena, ccount);
+		lod_cluster_vertices[l] = arena_push<u32>(ctx.arena, ccount * max_vertices);
+		lod_cluster_triangles[l] = arena_push<u8>(ctx.arena, ccount * max_triangles * 3);
 
-		ccount = meshopt_buildMeshlets(lod_clusters[l].data(), lod_cluster_vertices[l].data(), lod_cluster_triangles[l].data(), &ctx.indices[lods[l].index_offset], lods[l].index_count, &remap_vertices[lods[l].vertex_offset].pos.x, lods[l].vertex_count, sizeof(geometry_full_vertex), max_vertices, max_triangles, cone_weight);
+		ccount = meshopt_buildMeshlets(
+			lod_clusters[l],
+			lod_cluster_vertices[l],
+			lod_cluster_triangles[l],
+			&ctx.indices.data[lods[l].index_offset],
+			lods[l].index_count,
+			&remap_vertices.data[lods[l].vertex_offset].pos.x,
+			lods[l].vertex_count,
+			sizeof(geometry_full_vertex),
+			max_vertices,
+			max_triangles,
+			cone_weight);
 
-		lod_cluster_counts[l] = ccount;
+		lod_cluster_counts[l] = static_cast<u32>(ccount);
 
 		for(u32 m = 0; m < ccount; m++)
 		{
@@ -136,7 +155,7 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 	u32 exp_icount = 0;
 	u32 exp_ccount = 0;
 	
-	for(u32 l = 0; l < lods.size(); l++)
+	for(usize l = 0; l < lods.len; l++)
 	{
 		for(u32 m = 0; m < lod_cluster_counts[l]; m++)
 		{
@@ -144,12 +163,10 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 			for(u32 i = 0; i < meshlet.vertex_count; i++)
 			{
 				u32 vidx = lod_cluster_vertices[l][meshlet.vertex_offset + i] + lods[l].vertex_offset;
-				bool flipn = remap_vertices[vidx].tan.w < 0.0f;
+				bool flipn = remap_vertices.data[vidx].tan.w < 0.0f;
 
-				geom_nor_tan_format nor_tan{};
-				u32 ntx = vec3f_to_oct_snorm(remap_vertices[vidx].nrm);
-				u32 nty = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.xyz, flipn);
-				u32 voff;
+				u32 ntx = vec3f_to_oct_snorm(remap_vertices.data[vidx].nrm);
+				u32 nty = encode_tangent(remap_vertices.data[vidx].nrm, remap_vertices.data[vidx].tan.xyz, flipn);
 				
 				if(ctx.is_skinned)
 				{/*
@@ -160,10 +177,10 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 							  ((remap_vertices[vidx].joints[1] & 0xFF) << 8) | 
 							  (remap_vertices[vidx].joints[0] & 0xFF);
 					
-					ctx.vertex_skinned.push_back
+					array_push(&ctx.vertex_skinned,
 					({
 						remap_vertices[vidx].pos,
-						std::bit_cast<float>(nty),
+						__builtin_bit_cast(float, nty),
 						remap_vertices[vidx].uv,
 						oct_normal,
 						joints,
@@ -172,32 +189,39 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 				}
 				else
 				{
-					ctx.vertex_pos.push_back(remap_vertices[vidx].pos);
-					ctx.vertex_uv.push_back(remap_vertices[vidx].uv);
-					ctx.vertex_nor_tan.push_back(((u64)nty << 32) | ntx);
+					array_push(&ctx.vertex_pos, remap_vertices.data[vidx].pos);
+					array_push(&ctx.vertex_uv, remap_vertices.data[vidx].uv);
+					array_push(&ctx.vertex_nor_tan, ((u64)nty << 32) | ntx);
 				}
 			}
 
-			ctx.index.insert(ctx.index.end(), &lod_cluster_triangles[l][meshlet.triangle_offset], &lod_cluster_triangles[l][meshlet.triangle_offset] + meshlet.triangle_count * 3);
+			const u32 index_count = meshlet.triangle_count * 3u;
+			u8* index_dst = array_push_uninit(&ctx.index, index_count);
+			if(index_count)
+				memcpy(index_dst, &lod_cluster_triangles[l][meshlet.triangle_offset], index_count);
 
-			auto bounds = meshopt_computeMeshletBounds(&lod_cluster_vertices[l][meshlet.vertex_offset], &lod_cluster_triangles[l][meshlet.triangle_offset], meshlet.triangle_count, &remap_vertices[lods[l].vertex_offset].pos.x, lods[l].vertex_count, sizeof(geometry_full_vertex));
+			auto bounds = meshopt_computeMeshletBounds(
+				&lod_cluster_vertices[l][meshlet.vertex_offset],
+				&lod_cluster_triangles[l][meshlet.triangle_offset],
+				meshlet.triangle_count,
+				&remap_vertices.data[lods[l].vertex_offset].pos.x,
+				lods[l].vertex_count,
+				sizeof(geometry_full_vertex));
 
-			ctx.cluster.push_back
-			({
+			array_push(&ctx.cluster, geom_cluster_format{
 				s32(exp_vcount),
 				meshlet.vertex_count,
 				exp_icount,
-				meshlet.triangle_count * 3,
+				index_count,
 				Vec4f{bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius},
 				Vec4f{bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2], bounds.cone_cutoff}
 			});
 
 			exp_vcount += meshlet.vertex_count;
-			exp_icount += meshlet.triangle_count * 3;
+			exp_icount += index_count;
 		}
 
-		ctx.lod.push_back	
-		({
+		array_push(&ctx.lod, geom_lod_format{
 			exp_ccount,
 			lod_cluster_counts[l]
 		});
@@ -205,24 +229,25 @@ ResourceID geometry_meshletize_import(geometry_import_context& ctx, std::span<co
 		exp_ccount += lod_cluster_counts[l];	
 	}
 
-	auto mbounds = meshopt_computeSphereBounds(&remap_vertices[0].pos.x, lods[0].vertex_count, sizeof(geometry_full_vertex), nullptr, 0);
+	auto mbounds = meshopt_computeSphereBounds(&remap_vertices.data[0].pos.x, lods[0].vertex_count, sizeof(geometry_full_vertex), nullptr, 0);
 	Vec4f msphere = Vec4f{mbounds.center[0], mbounds.center[1], mbounds.center[2], mbounds.radius};
-	return renderer_create_runtime_geometry
-	({
-	 	ctx.is_skinned ? nullptr : ctx.vertex_pos.data(),
-		ctx.is_skinned ? nullptr : ctx.vertex_uv.data(),
-		ctx.is_skinned ? nullptr : ctx.vertex_nor_tan.data(),
-		ctx.is_skinned ? ctx.vertex_skinned.data() : nullptr,
-		ctx.index.data(),
-		ctx.cluster.data(),
-		ctx.lod.data(),
-		static_cast<u32>(ctx.is_skinned ? ctx.vertex_skinned.size() : ctx.vertex_pos.size()),
-		static_cast<u32>(ctx.index.size()),
-		static_cast<u32>(ctx.cluster.size()),
-		static_cast<u32>(ctx.lod.size()),
-		ctx.lod.empty() ? 0u : static_cast<u32>(ctx.lod[0].cluster_count),
-		msphere,
-	});
+
+	geometry_import_desc desc{};
+	desc.vertex_pos = ctx.is_skinned ? nullptr : ctx.vertex_pos.data;
+	desc.vertex_uv = ctx.is_skinned ? nullptr : ctx.vertex_uv.data;
+	desc.vertex_nor_tan = ctx.is_skinned ? nullptr : ctx.vertex_nor_tan.data;
+	desc.vertex_skinned = ctx.is_skinned ? ctx.vertex_skinned.data : nullptr;
+	desc.index = ctx.index.data;
+	desc.cluster = ctx.cluster.data;
+	desc.lod = ctx.lod.data;
+	desc.vertex_count = static_cast<u32>(ctx.is_skinned ? ctx.vertex_skinned.len : ctx.vertex_pos.len);
+	desc.index_count = static_cast<u32>(ctx.index.len);
+	desc.cluster_count = static_cast<u32>(ctx.cluster.len);
+	desc.lod_count = static_cast<u32>(ctx.lod.len);
+	desc.l0_cluster_count = ctx.lod.len == 0 ? 0u : static_cast<u32>(ctx.lod.data[0].cluster_count);
+	desc.sphere = msphere;
+
+	return renderer_create_runtime_geometry(desc);
 }
 
 }

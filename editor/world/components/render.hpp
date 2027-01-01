@@ -1,6 +1,6 @@
 #pragma once
 
-#include <penumbra/resource.hpp>
+#include <penumbra/resource.h>
 #include <penumbra/base.h>
 
 namespace penumbra

@@ -1,83 +1,76 @@
 #include "diagnostics.hpp"
 
-#include <penumbra/cmd.hpp>
-#include <penumbra/config.hpp>
+#include <penumbra/cmd.h>
+#include <penumbra/config.h>
 #include <penumbra/log.h>
-#include <penumbra/panic.hpp>
+#include <penumbra/fmt.h>
 
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cstring>
-#include <ctime>
-#include <format>
-#include <fstream>
-#include <string>
-#include <vector>
+//#include <time.h>
 
 namespace penumbra
 {
 
-using diag_clock = std::chrono::steady_clock;
-
 constexpr u32 diag_ring_size = 64;
 constexpr u32 diag_queue_count = 3;
-constexpr auto diag_stall_timeout = std::chrono::milliseconds(2000);
-constexpr auto diag_stall_check_interval = std::chrono::milliseconds(100);
+constexpr u32 diag_stall_timeout_ns = ns_from_ms(2000);
+constexpr u32 diag_stall_check_interval_ns = ns_from_ms(100);
 
 struct submit_record
 {
 	u64 timeline{0};
 	u64 seq{0};
 	GPUQueue queue{GPU_QUEUE_INVALID};
-	diag_clock::time_point submitted{};
-	char label[64]{};
+	u64 submitted{};
+	String label{};
 };
 
-static std::array<std::array<submit_record, diag_ring_size>, diag_queue_count> diag_records;
-static std::array<u32, diag_queue_count> diag_record_write;
+static submit_record diag_records[diag_ring_size][diag_queue_count];
+static u32 diag_record_write[diag_queue_count];
 static u64 diag_submit_seq = 0;
 
 static gpu_report_hook diag_report_hook = nullptr;
 static bool diag_in_report = false;
-static diag_clock::time_point diag_last_stall_check{};
+static u64 diag_last_stall_check_ns{};
 
 static constexpr u32 diag_queue_index(GPUQueue queue)
 {
 	return u32(queue) - 1u;
 }
 
-static void diag_build_report(std::string& out, std::string_view reason)
+static String diag_build_report(Arena* arena, String reason)
 {
-	out += std::format("penumbra gpu report: {}\n", reason);
-	out += std::format("git: {}\n", config::git_hash);
-	out += std::format("device: {}\n", gpu_get_properties().device_name);
+	auto sb = str_builder_init(arena, 1024);
 
+	str_builder_appendf(&sb, "GPU report: " STR_PRI "\n", STR_FMT(reason));
+	str_builder_appendf(&sb, "Device: " STR_PRI "\n", STR_FMT(gpu_get_properties().device_name));
+
+	/*
 	{
-		const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-		std::tm tm{};
-		std::tm* local = std::localtime(&t);
+		const auto t = static_cast<time_t>(sec_from_ns(time_ns()));
+		tm tm_time{};
+		tm* local = localtime(&t);
 		if(local)
-			tm = *local;
+			tm_time = *local;
 
 		char timebuf[32];
-		if(std::strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", &tm))
-			out += std::format("time: {}\n", timebuf);
-	}
+		if(strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", &tm_time))
+			str_builder_appendf(&sb, "Time: %s\n", timebuf);
+	}*/
 
-	out += "queues:\n";
+	str_builder_appendf(&sb, "Queues:\n");
 	for(u32 qi = 0; qi < diag_queue_count; qi++)
 	{
 		const GPUQueue queue = GPUQueue(qi + 1);
 		u64 watermark = 0;
 		const bool wm_ok = gpu_diag_queue_watermark(queue, watermark);
 
+		auto qname = gpu_diag_queue_name(queue);
 		if(wm_ok)
-			out += std::format("  {}: completed timeline {:#x}\n", gpu_diag_queue_name(queue), watermark);
+			str_builder_appendf(&sb, "  " STR_PRI ": completed timeline %llx\n", STR_FMT(qname), watermark);
 		else
-			out += std::format("  {}: completion unknown (watermark query failed)\n", gpu_diag_queue_name(queue));
+			str_builder_appendf(&sb, "  " STR_PRI ": completion unknown (watermark query failed)\n", STR_FMT(qname));
 
-		std::vector<const submit_record*> pending;
+		auto pending = array_init<const submit_record*>(arena, diag_ring_size); 
 		for(const auto& rec : diag_records[qi])
 		{
 			if(rec.seq == 0)
@@ -85,39 +78,42 @@ static void diag_build_report(std::string& out, std::string_view reason)
 			if(wm_ok && rec.timeline <= watermark)
 				continue;
 
-			pending.push_back(&rec);
+			array_push(&pending, &rec);
 		}
 
-		std::sort(pending.begin(), pending.end(), [](const submit_record* lhs, const submit_record* rhs)
+		slice_sort<const submit_record*>(pending, [](const submit_record* lhs, const submit_record* rhs)
 		{
 			return lhs->seq < rhs->seq;
 		});
 
-		if(pending.empty())
+		if(!pending.len)
 		{
-			out += "    no pending submits\n";
+			str_builder_appendf(&sb, "    no pending submits\n");
 			continue;
 		}
 
-		const auto now = diag_clock::now();
+		const auto now = time_ns();
 		for(const auto* rec : pending)
 		{
-			const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - rec->submitted).count();
-			out += std::format("    #{} timeline {:#x} age {} ms label '{}'\n",
-				rec->seq, rec->timeline, age, rec->label[0] ? rec->label : "(unlabeled)");
+			auto label = rec->label.len ? rec->label : "(unlabeled)";
+			const auto age = ms_from_ns(now - rec->submitted);
+			str_builder_appendf(&sb, "    #%zu timeline %llx age %.2f ms label '" STR_PRI "'\n",
+				rec->seq, rec->timeline, age, STR_FMT(label));	
 		}
 	}
 
 	if(diag_report_hook)
 	{
-		out += "renderer context:\n";
-		diag_report_hook(out);
+		str_builder_appendf(&sb, "renderer context:\n");
+		diag_report_hook(&sb);
 	}
 	else
-		out += "no report hook registered; pass/timestamp details unavailable\n";
+		str_builder_appendf(&sb, "no report hook registered; pass/timestamp details unavailable\n");
+
+	return str_builder_commit(&sb);
 }
 
-const char* gpu_diag_queue_name(GPUQueue queue)
+String gpu_diag_queue_name(GPUQueue queue)
 {
 	switch(queue)
 	{
@@ -128,7 +124,7 @@ const char* gpu_diag_queue_name(GPUQueue queue)
 	}
 }
 
-void gpu_diag_record_submit(GPUQueue queue, u64 timeline, std::string_view label)
+void gpu_diag_record_submit(GPUQueue queue, u64 timeline, String label)
 {
 	if(queue <= GPU_QUEUE_INVALID || queue > GPU_QUEUE_TRANSFER)
 		return;
@@ -138,27 +134,25 @@ void gpu_diag_record_submit(GPUQueue queue, u64 timeline, std::string_view label
 	rec.timeline = timeline;
 	rec.seq = ++diag_submit_seq;
 	rec.queue = queue;
-	rec.submitted = diag_clock::now();
-
-	const size_t len = std::min(label.size(), sizeof(rec.label) - 1);
-	std::memcpy(rec.label, label.data(), len);
-	rec.label[len] = '\0';
+	rec.submitted = time_ns();
+	rec.label = label;
 }
 
 void gpu_diag_check_stalls()
 {
-	const auto now = diag_clock::now();
-	if(now - diag_last_stall_check < diag_stall_check_interval)
+	const auto now = time_ns();
+	if(now - diag_last_stall_check_ns < diag_stall_check_interval_ns)
 		return;
 
-	diag_last_stall_check = now;
+	diag_last_stall_check_ns = now;
 
 	for(u32 qi = 0; qi < diag_queue_count; qi++)
 	{
 		const GPUQueue queue = GPUQueue(qi + 1);
 		u64 watermark = 0;
+		auto qname = gpu_diag_queue_name(queue);
 		if(!gpu_diag_queue_watermark(queue, watermark))
-			gpu_diag_report(std::format("watermark query failed on {} queue (device lost?)", gpu_diag_queue_name(queue)));
+			gpu_diag_report("watermark query failed on " STR_PRI " queue (device lost?)", STR_FMT(qname));
 
 		const submit_record* oldest = nullptr;
 		for(const auto& rec : diag_records[qi])
@@ -169,41 +163,36 @@ void gpu_diag_check_stalls()
 				oldest = &rec;
 		}
 
-		if(oldest && now - oldest->submitted > diag_stall_timeout)
+		if(oldest && now - oldest->submitted > diag_stall_timeout_ns)
 		{
-			gpu_diag_report(std::format("{} queue stalled: submit #{} ('{}', timeline {:#x}) pending for {} ms",
-				gpu_diag_queue_name(queue),
+			auto label = oldest->label.len ? oldest->label : "(unlabeled)";
+			gpu_diag_report(STR_PRI " queue stalled: submit #%zu ('" STR_PRI "', timeline %llx) pending for %.2f ms",
+				STR_FMT(qname),
 				oldest->seq,
-				oldest->label[0] ? oldest->label : "(unlabeled)",
+				STR_FMT(label),
 				oldest->timeline,
-				std::chrono::duration_cast<std::chrono::milliseconds>(now - oldest->submitted).count()));
+				ms_from_ns(now - oldest->submitted)
+			);
 		}
 	}
 }
 
-[[noreturn]] void gpu_diag_report(std::string reason)
+[[noreturn]] void gpu_diag_report(const char* fmt, ...)
 {
+	auto scratch = scratch_get();
+	va_list args;
+	va_start(args, fmt);
+	String reason = str_pushfv(scratch.arena, fmt, args);
+	va_end(args);
+
 	if(diag_in_report)
-		panic(std::format("gpu: additional failure while building report: {}", reason));
+		panic("gpu: could not build report: " STR_PRI, STR_FMT(reason));
 
 	diag_in_report = true;
+	auto report = diag_build_report(scratch.arena, reason);
 
-	std::string report;
-	diag_build_report(report, reason);
-
-	log_error("%s", report.c_str());
-
-	{
-		std::ofstream file("gpu_hang_report.txt", std::ios::trunc);
-		if(file)
-		{
-			file << report;
-		}
-		else
-			log_error("gpu: failed to write gpu_hang_report.txt");
-	}
-
-	panic(std::format("gpu: {}\nsee gpu_hang_report.txt", reason));
+	log_error(STR_PRI, STR_FMT(report));
+	panic(STR_PRI, STR_FMT(reason));
 }
 
 void gpu_set_report_hook(gpu_report_hook hook)
@@ -213,9 +202,12 @@ void gpu_set_report_hook(gpu_report_hook hook)
 
 static void diag_dump_state_cmd(cmd_args_t)
 {
-	std::string report;
-	diag_build_report(report, "manual dump (gpu_dump_state)");
-	log_info("%s", report.c_str());
+	auto scratch = scratch_get();
+
+	auto report = diag_build_report(scratch.arena, "manual dump (gpu_dump_state)");
+	log_info(STR_PRI, STR_FMT(report));
+
+	scratch_end(scratch);
 }
 
 static cmd_t diag_dump_cmd
@@ -239,20 +231,13 @@ void gpu_diagnostics_init()
 {
 	cmd_register(&diag_dump_cmd);
 	cmd_register(&diag_test_hang);
-	diag_last_stall_check = diag_clock::now();
+	diag_last_stall_check_ns = time_ns();
 }
 
 void gpu_diagnostics_shutdown()
 {
 	diag_report_hook = nullptr;
 	diag_in_report = false;
-
-	for(auto& queue_records : diag_records)
-		for(auto& rec : queue_records)
-			rec = {};
-
-	diag_record_write = {};
-	diag_submit_seq = 0;
 }
 
 }

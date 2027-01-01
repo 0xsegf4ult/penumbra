@@ -1,7 +1,7 @@
-#include <penumbra/audio.hpp>
-#include <penumbra/cvar.hpp>
-#include <penumbra/log.h>
+#include <penumbra/audio.h>
 #include <penumbra/base.h>
+#include <penumbra/cvar.h>
+#include <penumbra/log.h>
 
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_audio.h>
@@ -58,8 +58,10 @@ void audio_shutdown()
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
-void audio_play(std::span<u8> data, void* spec)
+void audio_play(Slice<u8> data, Slice<u8> spec)
 {
+	PENUMBRA_ASSERT(spec.len >= sizeof(SDL_AudioSpec));
+
 	SDL_AudioStream* stream = nullptr;
 	for(int i = 0; i < 32; i++)
 	{
@@ -73,9 +75,9 @@ void audio_play(std::span<u8> data, void* spec)
 	if(!stream)
 		return;
 
-	SDL_SetAudioStreamFormat(stream, (const SDL_AudioSpec*)spec, nullptr);	
+	SDL_SetAudioStreamFormat(stream, (const SDL_AudioSpec*)spec.data, nullptr);	
 	SDL_ClearAudioStream(stream);
-	SDL_PutAudioStreamData(stream, data.data(), data.size());
+	SDL_PutAudioStreamData(stream, data.data, data.len);
 	SDL_FlushAudioStream(stream);
 }
 

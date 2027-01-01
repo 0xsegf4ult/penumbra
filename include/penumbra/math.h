@@ -12,10 +12,16 @@ inline constexpr f32 f32_min(f32 a, f32 b) { return a < b ? a : b; }
 inline constexpr f32 f32_max(f32 a, f32 b) { return a > b ? a : b; }
 inline constexpr f32 f32_clamp(f32 v, f32 low, f32 high) { return f32_max(low, f32_min(v, high)); }
 inline constexpr f32 f32_lerp(f32 a, f32 b, f32 t) { return a + (b - a) * t; }
+inline constexpr f32 f32_abs(f32 v) { return v >= 0 ? v : -v; }
 
 inline constexpr s32 s32_min(s32 a, s32 b) { return a < b ? a : b; }
 inline constexpr s32 s32_max(s32 a, s32 b) { return a > b ? a : b; }
 inline constexpr s32 s32_clamp(s32 v, s32 low, s32 high) { return s32_max(low, s32_min(v, high)); }
+
+inline constexpr u32 u32_min(u32 a, u32 b) { return a < b ? a : b; }
+inline constexpr u32 u32_max(u32 a, u32 b) { return a > b ? a : b; }
+inline constexpr u32 u32_clamp(u32 v, u32 low, u32 high) { return u32_max(low, u32_min(v, high)); }
+inline constexpr u32 u32_log2(u32 v) { return v == 0 ? 0 : (31u - __builtin_clz(v)); }
 
 struct Vec2f { 
 	union {

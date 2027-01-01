@@ -1,16 +1,12 @@
-#include <penumbra/cmd.hpp>
-#include <penumbra/cvar.hpp>
-#include <penumbra/vfs.hpp>
-
-#include <string_view>
-#include <format>
-#include <print>
+#include <penumbra/cmd.h>
+#include <penumbra/cvar.h>
+#include <penumbra/base.h>
+#include <penumbra/log.h>
+#include <penumbra/vfs.h>
 
 namespace penumbra
 {
 
-constexpr u32 cmd_max_sinks = 4;
-static cmd_sink_callback cmd_sinks[cmd_max_sinks];
 static cmd_t* cmdlist = nullptr;
 
 void cmd_register(cmd_t* cmd)
@@ -43,7 +39,7 @@ void cmd_register(cmd_t* cmd)
 	}
 }
 
-cmd_t* cmd_get(std::string_view name)
+cmd_t* cmd_get(String name)
 {
 	cmd_t* cur = cmdlist;
 	while(cur)
@@ -57,54 +53,30 @@ cmd_t* cmd_get(std::string_view name)
 	return nullptr;
 }
 
-void console_print(std::string_view text)
+static s32 cmd_tokenize(String cmd_text, String* argv)
 {
-	std::print("{}", text);
-	for(int i = 0; i < cmd_max_sinks; i++)
+	s32 argc = 0;
+
+	usize start = str_find_first_not_of(cmd_text, " ");
+	while(start != STR_NPOS)
 	{
-		if(!cmd_sinks[i])
-			return;
-
-		cmd_sinks[i](text);
-	}
-}
-
-void cmd_register_output_sink(cmd_sink_callback callback)
-{
-	for(int i = 0; i < cmd_max_sinks; i++)
-	{
-		if(!cmd_sinks[i])
-		{
-			cmd_sinks[i] = callback;
-			return;
-		}
-	}
-}
-
-static int cmd_tokenize(std::string_view cmd_text, std::string_view* argv)
-{
-	int argc = 0;
-
-	auto start = cmd_text.find_first_not_of(" ");
-	while(start != std::string_view::npos)
-	{
-		auto end = cmd_text.find_first_of(" ", start);
+		usize end = str_find_first_of(cmd_text, " ", start);
 		if(argc == 16)
 			return argc;
 
-		argv[argc++] = cmd_text.substr(start, end - start);
-		start = cmd_text.find_first_not_of(" ", end);
+		argv[argc++] = str_substr(cmd_text, start, end - start);
+		start = str_find_first_not_of(cmd_text, " ", end);
 	}
 
 	return argc;
 }
 
-void cmd_executestring(std::string_view cmd_text)
+void cmd_executestring(String cmd_text)
 {
-	if(!cmd_text.empty() && cmd_text.back() == '\r')
+	if(cmd_text && cmd_text.back() == '\r')
 		cmd_text.remove_suffix(1);
 
-	std::string_view argv[16];
+	String argv[16];
 	int argc = cmd_tokenize(cmd_text, argv);
 	if(argc == 0)
 		return;
@@ -112,7 +84,7 @@ void cmd_executestring(std::string_view cmd_text)
 	cmd_t* cm = cmd_get(argv[0]);
 	if(cm)
 	{
-		cm->callback({&argv[1], size_t(argc > 1 ? argc - 1 : 0u)});
+		cm->callback({&argv[1], usize(argc > 1 ? argc - 1 : 0u)});
 		return;
 	}
 
@@ -124,13 +96,13 @@ void cmd_executestring(std::string_view cmd_text)
 			switch(cv->type)
 			{
 			case CVAR_TYPE_INT:
-				console_print(std::format("{} is {}\n", cv->name, cv->int_v).c_str());
+				log_print(STR_PRI " is %d\n", STR_FMT(cv->name), cv->int_v);
 				break;
 			case CVAR_TYPE_FLOAT:
-				console_print(std::format("{} is {}\n", cv->name, cv->float_v).c_str());
+				log_print(STR_PRI " is %.3f\n", STR_FMT(cv->name), cv->float_v);
 				break;
 			case CVAR_TYPE_STRING:
-				console_print(std::format("{} is {}\n", cv->name, cv->string_v).c_str());
+				log_print(STR_PRI " is " STR_PRI " \n", STR_FMT(cv->name), STR_FMT(cv->string_v));
 				break;
 			}
 		}
@@ -142,21 +114,21 @@ void cmd_executestring(std::string_view cmd_text)
 		return;
 	}
 
-	console_print(std::format("Unknown command: {}\n", cmd_text).c_str());
+	log_print("Unknown command: " STR_PRI "\n", STR_FMT(cmd_text));
 }
 
-void cmd_executescript(std::string_view text)
+void cmd_executescript(String text)
 {
 	size_t pos = 0;
-	while(pos <= text.size())
+	while(pos <= text.len)
 	{
-		auto end = text.find('\n', pos);
-		if(end == std::string_view::npos)
-			end = text.size();
+		auto end = str_find_char(text, '\n', pos);
+		if(end == STR_NPOS)
+			end = text.len;
 
-		auto line = text.substr(pos, end - pos);
-		auto first = line.find_first_not_of(" \t");
-		if(first == std::string_view::npos || line[first] != '#')
+		auto line = str_substr(text, pos, end - pos);
+		auto first = str_find_first_not_of(line, " \t");
+		if(first == STR_NPOS || line[first] != '#')
 			cmd_executestring(line);
 
 		pos = end + 1;
@@ -168,22 +140,22 @@ static int exec_depth = 0;
 
 static void exec_cmd_cb(cmd_args_t args)
 {
-	if(args.size() < 1)
+	if(args.len < 1)
 	{
-		console_print("usage: exec <path>\n");
+		log_print_str("usage: exec <path>\n");
 		return;
 	}
 
 	if(exec_depth >= exec_max_depth)
 	{
-		console_print(std::format("exec: recursion limit reached ({})\n", exec_max_depth));
+		log_print("exec: recursion limit reached (%d)\n", exec_max_depth);
 		return;
 	}
 
-	auto file = vfs_open(vfs_path(args[0]));
+	auto file = vfs_open(args[0]);
 	if(!file.data)
 	{
-		console_print(std::format("exec: could not open {}\n", args[0]));
+		log_print("exec: could not open " STR_PRI "\n", STR_FMT(args[0]));
 		return;
 	}
 

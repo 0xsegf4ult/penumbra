@@ -1,14 +1,9 @@
 #pragma once
 
-#include <penumbra/resource_id.hpp>
+#include <penumbra/resource_id.h>
 #include <penumbra/base.h>
 
-#include <cstring>
-#include <span>
-#include <vector>
-
-namespace penumbra::format
-{
+namespace penumbra::format {
 
 constexpr u32 resource_magic = 0x53455250; // "PRES"
 constexpr u16 resource_version = 2;
@@ -16,8 +11,7 @@ constexpr u32 resource_section_alignment = 16;
 constexpr u32 invalid_dependency = ~0u;
 
 // Resource section kinds. Values are stable and grouped by owner format.
-enum resource_section_kind : u32
-{
+enum resource_section_kind : u32 {
 	RESOURCE_SECTION_DEPENDENCIES		= 0x1000,
 	RESOURCE_SECTION_STRINGS		= 0x1001,
 
@@ -40,8 +34,7 @@ enum resource_section_kind : u32
 	RESOURCE_SECTION_COLLISION_DATA		= 0x5001,
 };
 
-struct resource_header
-{
+struct resource_header {
 	u32 magic;
 	u16 version;
 	resource_type type;
@@ -55,8 +48,7 @@ struct resource_header
 
 static_assert(sizeof(resource_header) == 32, "resource_header layout changed");
 
-struct resource_section
-{
+struct resource_section {
 	u32 kind;
 	u32 flags;
 	u64 offset;
@@ -65,13 +57,11 @@ struct resource_section
 
 static_assert(sizeof(resource_section) == 24, "resource_section layout changed");
 
-enum class ref_kind : u32
-{
+enum class ref_kind : u32 {
 	path = 0
 };
 
-struct dependency_entry
-{
+struct dependency_entry {
 	ref_kind kind;
 	u32 tag;
 	u16 expected_type;
@@ -82,8 +72,7 @@ struct dependency_entry
 
 static_assert(sizeof(dependency_entry) == 20, "dependency_entry layout changed");
 
-struct resource_view
-{
+struct resource_view {
 	resource_header header{};
 	const u8* sections_data{nullptr};
 	u32 section_count{0u};
@@ -98,7 +87,7 @@ struct resource_view
 		for(u32 i = 0; i < section_count; i++)
 		{
 			resource_section section{};
-			std::memcpy(&section, sections_data + static_cast<size_t>(i) * sizeof(resource_section), sizeof(section));
+			memcpy(&section, sections_data + static_cast<usize>(i) * sizeof(resource_section), sizeof(section));
 			if(section.kind == kind)
 			{
 				out = section;
@@ -109,46 +98,47 @@ struct resource_view
 		return false;
 	}
 
-	std::span<const u8> section(u32 kind) const
+	Slice<const u8> section(u32 kind) const
 	{
 		resource_section description{};
 		if(!find_section(kind, description) || description.size > payload_size || description.offset > payload_size - description.size)
 			return {};
 
-		return {payload + description.offset, static_cast<size_t>(description.size)};
+		return {payload + description.offset, static_cast<usize>(description.size)};
 	}
 };
 
-struct resource_section_input
-{
+struct resource_section_input {
 	u32 kind{0u};
 	u32 flags{0u};
-	std::span<const u8> data;
+	Slice<const u8> data;
 };
 
 template<typename T>
 bool read_section_object(const resource_view& view, u32 kind, T& out)
 {
 	auto bytes = view.section(kind);
-	if(bytes.size() != sizeof(T))
+	if(bytes.len != sizeof(T))
 		return false;
 
-	std::memcpy(&out, bytes.data(), sizeof(T));
+	memcpy(&out, bytes.data, sizeof(T));
 	return true;
 }
 
-u32 resource_checksum(std::span<const u8> bytes);
+u32 resource_checksum(Slice<const u8> bytes);
 
 bool write_resource(
 	resource_type type,
 	u16 schema_version,
-	std::span<const resource_section_input> sections,
-	std::vector<u8>& out,
-	const char** error = nullptr);
+	Slice<const resource_section_input> sections,
+	Arena* arena,
+	Slice<u8>* out,
+	String* error = nullptr);
 
 bool validate_resource(
-	std::span<const u8> file,
+	Slice<const u8> file,
 	resource_view& out_view,
-	const char** error = nullptr);
+	Arena* arena,
+	String* error = nullptr);
 
 }

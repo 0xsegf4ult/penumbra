@@ -1,11 +1,9 @@
-#include <penumbra/physics.hpp>
+#include <penumbra/physics.h>
 #include <penumbra/log.h>
-#include <penumbra/resource.hpp>
-#include <penumbra/format/collision.hpp>
+#include <penumbra/resource.h>
+#include <penumbra/format/collision.h>
 #include <box3d/box3d.h>
 
-#include <cstring>
-#include <vector>
 
 #include <tracy/Tracy.hpp>
 
@@ -13,7 +11,6 @@ namespace penumbra
 {
 
 static b3WorldId world;
-static Arena collision_data_arena;
 
 static void impl_box3d_log(const char* message)
 {
@@ -35,10 +32,10 @@ constexpr static physicsShapeType blob_kind_to_shape(u32 kind)
 	}
 }
 
-static bool collision_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
+static bool collision_on_load(u32 index, const format::resource_view& view, Slice<const ResourceID> dependencies, Slice<u8> out_buffer)
 {
 	(void)index;
-	if(!dependencies.empty())
+	if(dependencies.len != 0)
 		return false;
 
 	format::collision_meta meta{};
@@ -47,14 +44,11 @@ static bool collision_on_load(u32 index, const format::resource_view& view, std:
 
 	auto blob_size = meta.payload_bytes;
 	const auto blob_section = view.section(format::RESOURCE_SECTION_COLLISION_DATA);
-	Slice<u8> payload_dst = arena_push_slice<u8>(&collision_data_arena, blob_size);
 
-	memcpy(payload_dst.data, blob_section.data(), blob_size);
-
-	*(collision_resource*)out_buffer = 
+	*(collision_resource*)out_buffer.data = 
 	{
 		.shape = blob_kind_to_shape(meta.kind),
-		.blob = payload_dst
+		.blob = {blob_section.data, blob_size}
 	};
 
 	return true;
@@ -73,8 +67,6 @@ void physics_init()
 	log_info("physics: initialized backend Box3D v%u.%u.%u", ver.major, ver.minor, ver.revision);
 
 	resource_manager_register_pool(RESOURCE_TYPE_COLLISION, sizeof(collision_resource), 65536, collision_on_load, nullptr);
-
-	collision_data_arena = arena_alloc(16 * 1024 * 1024);
 }
 
 void physics_shutdown()
@@ -281,13 +273,15 @@ physicsCompoundData* physics_bake_compound(const physicsCompoundPart* parts, u32
 		return nullptr;
 	}
 
-	std::vector<b3CompoundHullDef> hulls(count);
+	auto scratch = scratch_get();
+	b3CompoundHullDef* hulls = arena_push<b3CompoundHullDef>(scratch.arena, count);
 
 	for(u32 i = 0; i < count; i++)
 	{	
 		if(!parts[i].hull)
 		{
 			log_error("physics_bake_compound: hull %u invalid", i);
+			scratch_end(scratch);
 			return nullptr;
 		}
 
@@ -304,13 +298,15 @@ physicsCompoundData* physics_bake_compound(const physicsCompoundPart* parts, u32
 	def.capsuleCount = 0;
 	def.capsules = nullptr;
 	def.hullCount = count;
-	def.hulls = hulls.data();
+	def.hulls = hulls;
 	def.meshCount = 0;
 	def.meshes = nullptr;
 	def.sphereCount = 0;
 	def.spheres = nullptr;
 
-	return b3CreateCompound(&def);
+	physicsCompoundData* result = b3CreateCompound(&def);
+	scratch_end(scratch);
+	return result;
 }
 
 void physics_destroy_compound(physicsCompoundData* compound)

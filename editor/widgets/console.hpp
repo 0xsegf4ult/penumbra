@@ -1,22 +1,24 @@
 #pragma once
 
 #include <widgets/widget.hpp>
-#include <string>
-#include <vector>
+#include <penumbra/base.h>
 
 namespace penumbra
 {
 
-class ConsoleWidget : public Widget
+struct ConsoleWidget
 {
-public:
-	ConsoleWidget();
-
-	void on_draw() override;
-private:
-	std::vector<std::string> items;
-	std::vector<std::string> history;
+	Widget widget;
+	Arena* arena{nullptr};
+	Array<String> items;
+	Array<String> history;
 	char input_buffer[256];
+
+	explicit ConsoleWidget(Arena* arena);
+
+	void on_draw();
+	bool is_open() const { return widget.open; }
+	void set_open(bool state) { widget.open = state; }
 };
 
 }

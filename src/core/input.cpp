@@ -1,20 +1,16 @@
-#include <penumbra/input.hpp>
-#include <penumbra/window.hpp>
-#include <penumbra/cmd.hpp>
+#include <penumbra/input.h>
+#include <penumbra/window.h>
+#include <penumbra/cmd.h>
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
-#include <core/input_translate.hpp>
+#include <core/input_translate.h>
 
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_mouse.h>
 
-#include <cassert>
-#include <format>
-#include <string_view>
-#include <vector>
 
 #include <tracy/Tracy.hpp>
 
@@ -35,7 +31,7 @@ struct input_state_t
 	Vec2f mouse_delta{0.0f, 0.0f};
 	const bool* key_states{nullptr};
 
-	std::vector<input_listener_t> listeners;
+	Array<input_event_callback> listeners;
 	bool mouse_buttons[5];
 
 	bool capture_mouse{false};
@@ -47,7 +43,7 @@ static input_state_t* input_state = nullptr;
 
 static void bind_cmd_cb(cmd_args_t args)
 {
-	if(args.size() < 2)
+	if(args.len < 2)
 		return;
 
 	keycode_t key = string_to_keycode(args[0]);
@@ -61,11 +57,16 @@ static void bind_cmd_cb(cmd_args_t args)
 	cmd_t* up_cmd = nullptr;
 	if(args[1][0] == '+')
 	{
-		if(args[1].length() < 2)
+		if(args[1].len < 2)
 			return;
 
-		auto paired = std::format("-{}", args[1].substr(1));
-		up_cmd = cmd_get(paired);
+		// For input bind +command construct its pair -command
+		char paired[32];
+		PENUMBRA_ASSERT(args[1].len <= 32);
+		memcpy(paired, args[1].data, args[1].len);
+		paired[0] = '-';
+
+		up_cmd = cmd_get(String{&paired[0], args[1].len});
 		if(!up_cmd)
 			return;
 	}
@@ -77,7 +78,7 @@ static void bind_cmd_cb(cmd_args_t args)
 
 static void unbind_cmd_cb(cmd_args_t args)
 {
-	if(args.size() < 1)
+	if(args.len < 1)
 		return;
 
 	keycode_t key = string_to_keycode(args[0]);
@@ -101,27 +102,22 @@ static cmd_t unbind_cmd
 	.callback = unbind_cmd_cb
 };
 
-void input_init()
+void input_init(Arena* arena)
 {
-	input_state = new input_state_t();
+	input_state = arena_push<input_state_t>(arena);
+	memset(input_state, 0, sizeof(input_state_t));
+	
 	input_state->key_states = SDL_GetKeyboardState(nullptr);
+	input_state->listeners = array_init<input_event_callback>(arena, 64);
 
 	cmd_register(&bind_cmd);
 	cmd_register(&unbind_cmd);
 }
 
-void input_shutdown()
-{
-	assert(input_state);
-
-	delete input_state;
-	input_state = nullptr;
-}
-
 void input_poll()
 {
 	ZoneScoped;
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 
 	SDL_MouseButtonFlags buttons;
 
@@ -152,14 +148,14 @@ void input_poll()
 
 static void listener_dispatch(const input_event_t& event)
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	for(auto& callback : input_state->listeners)
 		callback(event);
 }
 
 void input_dispatch_event(const SDL_Event& event)
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 
 	switch(event.type)
 	{
@@ -247,15 +243,15 @@ void input_dispatch_event(const SDL_Event& event)
 	}
 }
 
-void input_register_listener(const input_listener_t& listener)
+void input_register_listener(input_event_callback listener)
 {
-	assert(input_state);
-	input_state->listeners.push_back(listener);
+	PENUMBRA_ASSERT(input_state);
+	array_push<input_event_callback>(&input_state->listeners, listener);
 }
 
 bool input_is_key_down(keycode_t key)
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 
 	if(key >= MOUSE_LEFT && key <= MOUSE_5)
 		return input_state->mouse_buttons[key - MOUSE_LEFT];
@@ -267,25 +263,25 @@ bool input_is_key_down(keycode_t key)
 
 bool input_text_input_active()
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return SDL_TextInputActive(input_state->window);
 }
 
 bool input_start_text_input()
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return SDL_StartTextInput(input_state->window);
 }
 
 bool input_stop_text_input()
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return SDL_StopTextInput(input_state->window);
 }
 
 void input_set_mouse_capture(bool state)
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	input_state->capture_mouse = state;
 	SDL_SetWindowRelativeMouseMode(input_state->window, state);
 	if(state)
@@ -294,19 +290,19 @@ void input_set_mouse_capture(bool state)
 
 Vec2f input_get_mouse_pos()
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return input_state->mouse_pos;
 }
 
 Vec2f input_get_mouse_delta()
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return input_state->mouse_delta;
 }
 
 bool input_is_mouse_down(u8 button)
 {
-	assert(input_state);
+	PENUMBRA_ASSERT(input_state);
 	return input_state->mouse_buttons[button - 1];
 }
 

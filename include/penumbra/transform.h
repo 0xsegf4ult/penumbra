@@ -3,11 +3,9 @@
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
-namespace penumbra
-{
+namespace penumbra {
 
-struct Transform
-{
+struct Transform {
 	Vec3f pos 	= {0.0f, 0.0f, 0.0f};
 	Quatf rot 	= {0.0f, 0.0f, 0.0f, 1.0f};
 	Vec3f scale 	= {1.0f, 1.0f, 1.0f};

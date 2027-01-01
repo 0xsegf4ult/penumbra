@@ -1,68 +1,60 @@
-#include <renderer/resource.hpp>
+#include <renderer/resource.h>
 #include <penumbra/base.h>
-#include <penumbra/gpu.hpp>
-#include <penumbra/config.hpp>
+#include <penumbra/gpu.h>
+#include <penumbra/config.h>
 #include <penumbra/log.h>
-#include <penumbra/panic.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/renderer_geometry.hpp>
-#include <penumbra/renderer_material.hpp>
-#include <penumbra/resource_format.hpp>
-#include <penumbra/format/geometry.hpp>
-#include <penumbra/format/material.hpp>
-#include <penumbra/format/texture.hpp>
+#include <penumbra/resource.h>
+#include <penumbra/renderer.h>
+#include <penumbra/renderer_geometry.h>
+#include <penumbra/renderer_material.h>
+#include <penumbra/resource_format.h>
+#include <penumbra/format/geometry.h>
+#include <penumbra/format/material.h>
+#include <penumbra/format/texture.h>
 
-#include <algorithm>
-#include <cstring>
-#include <format>
-#include <utility>
-#include <vector>
+namespace penumbra {
 
-namespace penumbra
-{
-
-struct streambuffer_chunk
-{
+struct streambuffer_chunk {
 	constexpr static usize size = 32 * 1024 * 1024;
 	GPUPointer data;
 	u64 syncval{0};
 	u32 head{0u};
 };
 
-struct buffer_write_request
-{
+struct buffer_write_request {
 	GPUPointer src;
 	GPUPointer dst;
 	usize size;
 };
 
-struct texture_write_request
-{
+struct texture_write_request {
 	GPUPointer data;
 	GPUTexture texture;
 	u32 num_mips;
 	u32 num_layers;
 };
 
-struct staging_chunk
-{
+struct staging_chunk {
 	constexpr static usize size = 4 * 1024 * 1024;
 	GPUPointer data;
-	u32 head{0u};
+	u32 head;
 };
 
-struct renderer_resource_state
-{
+struct resource_range {
+	u32 base;
+	u32 len;
+};
+
+struct renderer_resource_state {
 	GPUSemaphore transfer_semaphore;
 	u64 transfer_sync{0u};
 	GPUCommandAllocator transfer_alloc{0u};
 
-	std::vector<streambuffer_chunk> streambuffer;
-	std::vector<buffer_write_request> bufwrites;
-	std::vector<texture_write_request> texwrites;
+	Array<streambuffer_chunk> streambuffer;
+	Array<buffer_write_request> bufwrites;
+	Array<texture_write_request> texwrites;
 
-	std::vector<staging_chunk> frame_staging[config::renderer_frames_in_flight];
+	Array<staging_chunk> frame_staging[config::renderer_frames_in_flight];
 	u32 staging_frame{0u};
 	u32 staging_chunk{0u};
 
@@ -90,28 +82,27 @@ struct renderer_resource_state
 	u32 material_buffer_capacity{65536u};
 
 	GPUPointer bone_buffer;
-	std::vector<Mat4f> cpu_bones;
+	Array<Mat4f> cpu_bones;
 	bool bones_dirty{false};
 	u32 bone_dirty_high{0u};
 	u32 bone_size{0u};
 	u32 bone_capacity{16384u};
 
-	std::vector<std::pair<u32, u32>> free_vertex_ranges;
-	std::vector<std::pair<u32, u32>> free_bone_ranges;
+	Array<resource_range> free_vertex_ranges;
+	Array<resource_range> free_bone_ranges;
 };
 
 static renderer_resource_state* state = nullptr;
 
-static bool section_matches_count(std::span<const u8> bytes, u32 count, usize element_size)
+static bool section_matches_count(Slice<const u8> bytes, u32 count, usize element_size)
 {
 	const u64 expected = static_cast<u64>(count) * element_size;
-	return expected == bytes.size();
+	return expected == bytes.len;
 }
 
 format::texture_format texture_format_from_gpu(GPUFormat gpu_format)
 {
-	switch(gpu_format)
-	{
+	switch(gpu_format) {
 	case GPU_FORMAT_R8_UNORM:		return format::texture_format::r8_unorm;
 	case GPU_FORMAT_RG8_UNORM:		return format::texture_format::rg8_unorm;
 	case GPU_FORMAT_RGBA8_UNORM:		return format::texture_format::rgba8_unorm;
@@ -135,8 +126,7 @@ format::texture_format texture_format_from_gpu(GPUFormat gpu_format)
 
 GPUFormat gpu_format_from_texture_format(format::texture_format tex_format)
 {
-	switch(tex_format)
-	{
+	switch(tex_format) {
 	case format::texture_format::r8_unorm:		return GPU_FORMAT_R8_UNORM;
 	case format::texture_format::rg8_unorm:		return GPU_FORMAT_RG8_UNORM;
 	case format::texture_format::rgba8_unorm:	return GPU_FORMAT_RGBA8_UNORM;
@@ -171,14 +161,10 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
         PENUMBRA_ASSERT(desc.lod_count);
 	 
 	u32 voff;
-        if(is_skinned)
-        {
+        if(is_skinned) {
                 voff = renderer_geometry_write_skinned(desc.vertex_skinned, desc.vertex_count);
-        }
-        else
-        {
-                voff = renderer_geometry_write_vertices
-                (
+        }  else {
+                voff = renderer_geometry_write_vertices(
                         desc.vertex_pos,
                         desc.vertex_uv,
                         desc.vertex_nor_tan,
@@ -194,8 +180,7 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
 	if(!l0_cluster_count && desc.lod && desc.lod_count)
 		l0_cluster_count = desc.lod[0].cluster_count;
 
-	return
-	{
+	return {
 		voff,
                 desc.vertex_count,
                 ioff,
@@ -211,10 +196,10 @@ static geometry_resource r_internal_geom_import(const geometry_import_desc& desc
 	};
 }
 
-static bool geometry_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
+static bool geometry_on_load(u32 index, const format::resource_view& view, Slice<const ResourceID> dependencies, Slice<u8> out_buffer)
 {
 	(void)index;
-	if(!dependencies.empty())
+	if(dependencies.len)
 		return false;
 
 	format::geometry_meta meta{};
@@ -251,22 +236,19 @@ static bool geometry_on_load(u32 index, const format::resource_view& view, std::
 	desc.l0_cluster_count = meta.l0_cluster_count;
 	desc.sphere = {meta.sphere[0], meta.sphere[1], meta.sphere[2], meta.sphere[3]};
 
-	if(is_skinned)
-	{
+	if(is_skinned) {
 		const auto skinned_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_SKINNED);
 		if(!section_matches_count(skinned_section, meta.vertex_count, sizeof(geom_skinned_format)))
 			return false;
 
-		if(!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS).empty() ||
-			!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV).empty() ||
-			!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN).empty())
+		if(view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS).len ||
+			view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV).len ||
+			view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN).len)
 			return false;
 
-		desc.vertex_skinned = reinterpret_cast<const geom_skinned_format*>(skinned_section.data());
-	}
-	else
-	{
-		if(!view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_SKINNED).empty())
+		desc.vertex_skinned = reinterpret_cast<const geom_skinned_format*>(skinned_section.data);
+	} else {
+		if(view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_SKINNED).len)
 			return false;
 
 		const auto pos_section = view.section(format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS);
@@ -278,24 +260,25 @@ static bool geometry_on_load(u32 index, const format::resource_view& view, std::
 			!section_matches_count(nor_section, meta.vertex_count, sizeof(geom_nor_tan_format)))
 			return false;
 
-		desc.vertex_pos = reinterpret_cast<const geom_position_format*>(pos_section.data());
-		desc.vertex_uv = reinterpret_cast<const geom_uv_format*>(uv_section.data());
-		desc.vertex_nor_tan = reinterpret_cast<const geom_nor_tan_format*>(nor_section.data());
+		desc.vertex_pos = reinterpret_cast<const geom_position_format*>(pos_section.data);
+		desc.vertex_uv = reinterpret_cast<const geom_uv_format*>(uv_section.data);
+		desc.vertex_nor_tan = reinterpret_cast<const geom_nor_tan_format*>(nor_section.data);
 	}
 
-	desc.index = reinterpret_cast<const geom_index_format*>(index_section.data());
-	desc.cluster = reinterpret_cast<const geom_cluster_format*>(cluster_section.data());
-	desc.lod = reinterpret_cast<const geom_lod_format*>(lod_section.data());
+	desc.index = reinterpret_cast<const geom_index_format*>(index_section.data);
+	desc.cluster = reinterpret_cast<const geom_cluster_format*>(cluster_section.data);
+	desc.lod = reinterpret_cast<const geom_lod_format*>(lod_section.data);
 
-	*(geometry_resource*)out_buffer = r_internal_geom_import(desc);
+	PENUMBRA_ASSERT(out_buffer.len >= sizeof(geometry_resource));
+	*(geometry_resource*)out_buffer.data = r_internal_geom_import(desc);
 
 	return true;
 }
 
-static bool texture_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
+static bool texture_on_load(u32 index, const format::resource_view& view, Slice<const ResourceID> dependencies, Slice<u8> out_buffer)
 {
 	(void)index;
-	if(!dependencies.empty())
+	if(dependencies.len)
 		return false;
 
 	format::texture_meta meta{};
@@ -320,8 +303,7 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 	u32 gpu_layers = 1u;
 	u32 expected_subresources = 0u;
 
-	switch(dimension)
-	{
+	switch(dimension) {
 	case format::texture_dimension::d2:
 		if(meta.layer_count != 1 || meta.depth != 1)
 			return false;
@@ -361,22 +343,21 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 	const auto data_section = view.section(format::RESOURCE_SECTION_TEXTURE_DATA);
 	if(!section_matches_count(subresource_section, meta.subresource_count, sizeof(format::texture_subresource)))
 		return false;
-	if(data_section.empty())
+	if(!data_section.len)
 		return false;
 
 	u64 expected_offset = 0;
-	for(u32 i = 0; i < meta.subresource_count; i++)
-	{
+	for(u32 i = 0; i < meta.subresource_count; i++) {
 		format::texture_subresource entry{};
-		memcpy(&entry, subresource_section.data() + static_cast<usize>(i) * sizeof(entry), sizeof(entry));
+		memcpy(&entry, subresource_section.data + static_cast<usize>(i) * sizeof(entry), sizeof(entry));
 
 		const u32 expected_mip = (dimension == format::texture_dimension::d3) ? i : (i / meta.layer_count);
 		const u32 expected_layer = (dimension == format::texture_dimension::d3) ? 0u : (i % meta.layer_count);
 
-		const u32 expected_width = std::max(1u, meta.width >> expected_mip);
-		const u32 expected_height = std::max(1u, meta.height >> expected_mip);
+		const u32 expected_width = u32_max(1u, meta.width >> expected_mip);
+		const u32 expected_height = u32_max(1u, meta.height >> expected_mip);
 		const u32 expected_depth = (dimension == format::texture_dimension::d3)
-			? std::max(1u, meta.depth >> expected_mip)
+			? u32_max(1u, meta.depth >> expected_mip)
 			: 1u;
 
 		if(entry.mip != expected_mip || entry.layer != expected_layer || entry.reserved != 0u)
@@ -393,11 +374,10 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 		expected_offset += entry.size;
 	}
 
-	if(expected_offset != data_section.size())
+	if(expected_offset != data_section.len)
 		return false;
 
-	GPUTexture tex = gpu_create_texture
-	({
+	GPUTexture tex = gpu_create_texture({
 		.type = gpu_type,
 		.dim = {meta.width, meta.height, dimension == format::texture_dimension::d3 ? meta.depth : 1u},
 		.mip_count = meta.mip_count,
@@ -410,7 +390,9 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 
 	GPUTextureDescriptor descriptor = gpu_texture_view_descriptor(tex, {.type = gpu_type, .format = gpu_format_from_texture_format(texture_format)});
 
-	auto* res = reinterpret_cast<texture_resource*>(out_buffer);
+	PENUMBRA_ASSERT(out_buffer.len >= sizeof(texture_resource));
+
+	auto* res = reinterpret_cast<texture_resource*>(out_buffer.data);
 	res->texture = tex;
 	res->descriptor = descriptor;
 	res->syncval = renderer_resource_transfer_syncval() + 1;
@@ -418,7 +400,7 @@ static bool texture_on_load(u32 index, const format::resource_view& view, std::s
 	return true;
 }
 
-static bool material_on_load(u32 index, const format::resource_view& view, std::span<const ResourceID> dependencies, u8* out_buffer)
+static bool material_on_load(u32 index, const format::resource_view& view, Slice<const ResourceID> dependencies, Slice<u8> out_buffer)
 {
 	format::material_meta meta{};
 	if(!format::read_section_object(view, format::RESOURCE_SECTION_MATERIAL_META, meta))
@@ -437,14 +419,14 @@ static bool material_on_load(u32 index, const format::resource_view& view, std::
 	{
 		if(dep_index == format::invalid_dependency)
 			return ResourceID{};
-		if(dep_index >= dependencies.size())
+		if(dep_index >= dependencies.len)
 			return ResourceID{};
 		return dependencies[dep_index];
 	};
 
 	auto valid_dependency = [&](u32 dep_index)
 	{
-		return dep_index == format::invalid_dependency || dep_index < dependencies.size();
+		return dep_index == format::invalid_dependency || dep_index < dependencies.len;
 	};
 
 	if(!valid_dependency(meta.albedo_dep) ||
@@ -453,19 +435,18 @@ static bool material_on_load(u32 index, const format::resource_view& view, std::
 		!valid_dependency(meta.emissive_dep))
 		return false;
 
-	if(dependencies.size() > 4)
+	if(dependencies.len > 4)
 		return false;
 
 	bool referenced[4] = {};
 	const u32 dependency_slots[4] = {meta.albedo_dep, meta.mro_dep, meta.normalmap_dep, meta.emissive_dep};
-	for(u32 slot : dependency_slots)
-	{
+	for(u32 slot : dependency_slots) {
 		if(slot == format::invalid_dependency)
 			continue;
 		referenced[slot] = true;
 	}
-	for(u32 i = 0; i < dependencies.size(); i++)
-	{
+
+	for(u32 i = 0; i < dependencies.len; i++) {
 		if(!referenced[i])
 			return false;
 	}
@@ -506,7 +487,9 @@ static bool material_on_load(u32 index, const format::resource_view& view, std::
 		(tmp.emissive && !emissive_handle))
 		return false;
 
-	*(material_resource*)out_buffer = tmp;
+	PENUMBRA_ASSERT(out_buffer.len >= sizeof(material_resource));
+
+	*(material_resource*)out_buffer.data = tmp;
 	renderer_write_material(index, 
 	{
 		.factors = tmp.factors,
@@ -521,35 +504,54 @@ static bool material_on_load(u32 index, const format::resource_view& view, std::
 	return true;
 }
 
-static void texture_on_unload(u32 index, u8* data)
+static void texture_on_unload(u32 index, Slice<u8> data)
 {
-	auto* res = reinterpret_cast<texture_resource*>(data);
+	PENUMBRA_ASSERT(data.len >= sizeof(texture_resource));
+	auto* res = reinterpret_cast<texture_resource*>(data.data);
 	gpu_destroy_texture(res->texture);
 	gpu_free_descriptor(res->descriptor);
 }
 
-static void material_on_unload(u32 index, u8* data)
+static void material_on_unload(u32 index, Slice<u8> data)
 {
-	auto* res = reinterpret_cast<material_resource*>(data);
+	PENUMBRA_ASSERT(data.len >= sizeof(material_resource));
+	auto* res = reinterpret_cast<material_resource*>(data.data);
 	resource_manager_unload(res->albedo);
 	resource_manager_unload(res->mro);
 	resource_manager_unload(res->normalmap);
 	resource_manager_unload(res->emissive);
 }
 
-void renderer_resource_state_init()
+void renderer_resource_state_init(Arena* arena)
 {
-	state = new renderer_resource_state();
+	state = arena_push<renderer_resource_state>(arena);
+	state->geom_vertex_capacity = 10000000u;
+	state->geom_skinned_vert_capacity = 100000u;
+	state->geom_index_capacity = 50000000u;
+	state->geom_cluster_capacity = 131072u;
+	state->geom_lod_capacity = 65536u;
+	state->material_buffer_capacity = 65536u;
+	state->bone_capacity = 16384u;
+
 	state->transfer_semaphore = gpu_create_semaphore(0);
 	state->transfer_alloc = gpu_create_command_allocator(GPU_QUEUE_TRANSFER);
-
-	state->streambuffer.push_back
-	({
+	state->cpu_bones = array_init<Mat4f>(arena, state->bone_capacity);
+	state->streambuffer = array_init<streambuffer_chunk>(arena, 64);
+	array_push(&state->streambuffer, {
 		gpu_allocate_memory(streambuffer_chunk::size, GPU_MEMORY_HOST, GPU_BUFFER_UPLOAD),
 		0u, 0u
 	});
+
+	state->bufwrites = array_init<buffer_write_request>(arena, 64);
+	state->texwrites = array_init<texture_write_request>(arena, 256);
+
+	for(int i = 0; i < config::renderer_frames_in_flight; i++)
+		state->frame_staging[i] = array_init<staging_chunk>(arena, 16);
+
+	state->free_vertex_ranges = array_init<resource_range>(arena, 1024);
+	state->free_bone_ranges = array_init<resource_range>(arena, 128);
 	
-	log_info("renderer: streambuffer size %zu KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
+	log_info("renderer: streambuffer size %zu KB", state->streambuffer.len * streambuffer_chunk::size / 1024);
 
 	state->geometry_vertex_pos = gpu_allocate_memory(state->geom_vertex_capacity * sizeof(geom_position_format));
 	state->geometry_vertex_uv = gpu_allocate_memory(state->geom_vertex_capacity * sizeof(geom_uv_format));
@@ -564,7 +566,6 @@ void renderer_resource_state_init()
 	renderer_write_material(0, render_material_data{});
 
 	state->bone_buffer = gpu_allocate_memory(state->bone_capacity * sizeof(Mat4f));
-	state->cpu_bones.resize(state->bone_capacity);
 
 	resource_manager_register_pool(RESOURCE_TYPE_GEOMETRY, sizeof(geometry_resource), 65536, geometry_on_load, nullptr);
 	resource_manager_register_pool(RESOURCE_TYPE_TEXTURE, sizeof(texture_resource), 65536, texture_on_load, texture_on_unload);
@@ -593,8 +594,6 @@ void renderer_resource_state_shutdown()
 		gpu_free_memory(chunk.data);
 
 	gpu_destroy_command_allocator(state->transfer_alloc);
-	gpu_destroy_semaphore(state->transfer_semaphore);
-	delete state;
 }
 
 u64 renderer_resource_transfer_syncval()
@@ -605,13 +604,12 @@ u64 renderer_resource_transfer_syncval()
 void renderer_resource_copy_async()
 {
 	auto transfer_time = gpu_semaphore_read_counter(state->transfer_semaphore);
-	for(auto& chunk : state->streambuffer)
-	{
+	for(auto& chunk : state->streambuffer) {
 		if(chunk.syncval <= transfer_time)
 			chunk.head = 0;
 	}
 
-	if(state->texwrites.empty() && state->bufwrites.empty())
+	if(!state->texwrites.len && !state->bufwrites.len)
 		return;
 
 	if(state->transfer_sync <= transfer_time)
@@ -623,14 +621,13 @@ void renderer_resource_copy_async()
 	for(auto& write : state->bufwrites)
 		gpu_mem_copy(cmd, write.src, write.dst, write.size);
 
-	state->bufwrites.clear();
+	state->bufwrites.len = 0;
 
-	for(auto& write : state->texwrites)
-	{
+	for(auto& write : state->texwrites) {
 		gpu_texture_layout_transition(cmd, write.texture, GPU_STAGE_NONE, GPU_STAGE_TRANSFER, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 		gpu_copy_to_texture(cmd, write.data, write.texture, write.num_mips, write.num_layers);
 	}
-	state->texwrites.clear();
+	state->texwrites.len = 0;
 
 	state->transfer_sync++;
 	gpu_barrier(cmd, GPU_STAGE_TRANSFER, GPU_STAGE_ALL);
@@ -641,11 +638,7 @@ void renderer_resource_copy_async()
 
 static streambuffer_chunk& stream_buffer_acquire(usize size)
 {
-	if(size > streambuffer_chunk::size)
-	{
-		auto msg = std::format("stream_buffer_acquire: data size {} larger than chunk size {}", size, streambuffer_chunk::size);
-		panic(msg.c_str());
-	}
+	PENUMBRA_ASSERT(size <= streambuffer_chunk::size);
 
 	// Buffer/image copies require offsets to be aligned to the texel block size.
 	// 16 bytes covers every supported uncompressed and block-compressed format.
@@ -659,21 +652,18 @@ static streambuffer_chunk& stream_buffer_acquire(usize size)
 	for(auto& chunk: state->streambuffer)
 	{
 		const usize aligned_head = next_head(chunk.head);
-		if(aligned_head + size <= streambuffer_chunk::size)
-		{
+		if(aligned_head + size <= streambuffer_chunk::size) {
 			chunk.head = static_cast<u32>(aligned_head);
 			return chunk;
 		}
 	}
 
-
-	state->streambuffer.push_back
-	({
+	array_push(&state->streambuffer, {
 		gpu_allocate_memory(streambuffer_chunk::size, GPU_MEMORY_HOST, GPU_BUFFER_UPLOAD),
 		0u, 0u
 	});
 
-	log_info("renderer: streambuffer size %zu KB", state->streambuffer.size() * streambuffer_chunk::size / 1024);
+	log_info("renderer: streambuffer size %zu KB", state->streambuffer.len * streambuffer_chunk::size / 1024);
 
 	return state->streambuffer.back();
 }
@@ -689,23 +679,18 @@ void renderer_staging_begin_frame(u32 frame)
 
 static staging_chunk& staging_acquire(usize size)
 {
-	if(size > staging_chunk::size)
-	{
-		auto msg = std::format("staging_acquire: upload size {} larger than chunk size {}", size, staging_chunk::size);
-		panic(msg.c_str());
-	}
+	PENUMBRA_ASSERT(size <= staging_chunk::size);
 
 	auto& chunks = state->frame_staging[state->staging_frame];
-	if(!chunks.empty() && state->staging_chunk < chunks.size() && chunks[state->staging_chunk].head + size <= staging_chunk::size)
+	if(chunks.len && state->staging_chunk < chunks.len && chunks[state->staging_chunk].head + size <= staging_chunk::size)
 		return chunks[state->staging_chunk];
 
-	chunks.push_back
-	({
+	array_push(&chunks, {
 		gpu_allocate_memory(staging_chunk::size, GPU_MEMORY_HOST, GPU_BUFFER_UPLOAD),
 		0u
 	});
 
-	state->staging_chunk = static_cast<u32>(chunks.size()) - 1;
+	state->staging_chunk = static_cast<u32>(chunks.len) - 1;
 	return chunks.back();
 }
 
@@ -723,18 +708,20 @@ bool renderer_staging_upload(GPUCommandBuffer cmd, GPUPointer dst, const void* s
 	return true;
 }
 
-static u32 range_list_alloc(std::vector<std::pair<u32, u32>>& ranges, u32 count)
+static u32 range_list_alloc(Array<resource_range>& ranges, u32 count)
 {
-	for(auto it = ranges.begin(); it != ranges.end(); ++it)
-	{
-		if(it->second < count)
+	for(usize i = 0; i < ranges.len; i++) {
+		if(ranges[i].len < count)
 			continue;
 
-		const u32 offset = it->first;
-		it->first += count;
-		it->second -= count;
-		if(it->second == 0)
-			ranges.erase(it);
+		const u32 offset = ranges[i].base;
+		ranges[i].base += count;
+		ranges[i].len -= count;
+		if(ranges[i].len == 0) {
+			for(usize j = i + 1; j < ranges.len; j++)
+				ranges[j - 1] = ranges[j];
+			ranges.len--;
+		}
 
 		return offset;
 	}
@@ -742,31 +729,48 @@ static u32 range_list_alloc(std::vector<std::pair<u32, u32>>& ranges, u32 count)
 	return ~0u;
 }
 
-static void range_list_free(std::vector<std::pair<u32, u32>>& ranges, u32 offset, u32 count)
+static void range_list_free(Array<resource_range>& ranges, u32 offset, u32 count)
 {
 	if(count == 0)
 		return;
 
 	u32 end = offset + count;
 
-	auto it = std::lower_bound(ranges.begin(), ranges.end(), offset,
-		[](const std::pair<u32, u32>& range, u32 value) { return range.first < value; });
+	usize first = 0;
+	while(first < ranges.len && ranges[first].base < offset)
+		first++;
 
-	while(it != ranges.end() && it->first <= end)
-	{
-		end = std::max(end, it->first + it->second);
-		it = ranges.erase(it);
+	usize lo = first;
+	if(lo > 0 && ranges[lo - 1].base + ranges[lo - 1].len >= offset) {
+		lo--;
+		offset = ranges[lo].base;
+		if(ranges[lo].base + ranges[lo].len > end)
+			end = ranges[lo].base + ranges[lo].len;
 	}
 
-	if(it != ranges.begin() && std::prev(it)->first + std::prev(it)->second >= offset)
-	{
-		auto prev = std::prev(it);
-		end = std::max(end, prev->first + prev->second);
-		offset = prev->first;
-		it = ranges.erase(prev);
+	usize hi = first;
+	while(hi < ranges.len && ranges[hi].base <= end) {
+		const u32 range_end = ranges[hi].base + ranges[hi].len;
+		if(range_end > end)
+			end = range_end;
+		hi++;
 	}
 
-	ranges.insert(it, {offset, end - offset});
+	if(hi > lo) {
+		ranges[lo] = {offset, end - offset};
+		const usize removed = hi - lo - 1;
+		if(removed) {
+			for(usize j = hi; j < ranges.len; j++)
+				ranges[j - removed] = ranges[j];
+			ranges.len -= removed;
+		}
+		return;
+	}
+
+	array_push_uninit(&ranges, 1);
+	for(usize j = ranges.len - 1; j > lo; j--)
+		ranges[j] = ranges[j - 1];
+	ranges[lo] = {offset, end - offset};
 }
 
 u32 renderer_geometry_reserve_vertices(u32 count)
@@ -776,8 +780,7 @@ u32 renderer_geometry_reserve_vertices(u32 count)
 		return recycled;
 
 	auto offset = state->geom_vertex_size;
-	if(offset + count > state->geom_vertex_capacity)
-	{
+	if(offset + count > state->geom_vertex_capacity) {
 		log_warn("renderer: out of vertex memory");
 		return ~0u;
 	}
@@ -789,8 +792,7 @@ u32 renderer_geometry_reserve_vertices(u32 count)
 u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const geom_uv_format* uv_data, const geom_nor_tan_format* nrm_data, u32 count)
 {
 	auto offset = state->geom_vertex_size;
-	if(offset + count >= state->geom_vertex_capacity)
-	{
+	if(offset + count >= state->geom_vertex_capacity) {
 		log_warn("renderer: out of vertex memory!");
 		return offset;
 	}
@@ -801,7 +803,7 @@ u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const
 		auto size = count * sizeof(geom_position_format);
 		auto& stream_block = stream_buffer_acquire(size);
 		memcpy(gpu_map_memory(stream_block.data + stream_block.head), pos_data, size);
-		state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_vertex_pos + (offset * sizeof(geom_position_format)), size});
+		array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_vertex_pos + (offset * sizeof(geom_position_format)), size});
 		stream_block.head += size;
 		stream_block.syncval = syncval;
 	}
@@ -810,7 +812,7 @@ u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const
 		auto size = count * sizeof(geom_uv_format);
 		auto& stream_block = stream_buffer_acquire(size);
 		memcpy(gpu_map_memory(stream_block.data + stream_block.head), uv_data, size);
-		state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_vertex_uv + (offset * sizeof(geom_uv_format)), size});
+		array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_vertex_uv + (offset * sizeof(geom_uv_format)), size});
 		stream_block.head += size;
 		stream_block.syncval = syncval;
 	}
@@ -819,7 +821,7 @@ u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const
 		auto size = count * sizeof(geom_nor_tan_format);
 		auto& stream_block = stream_buffer_acquire(size);
 		memcpy(gpu_map_memory(stream_block.data + stream_block.head), nrm_data, size);
-		state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_vertex_nor_tan + (offset * sizeof(geom_nor_tan_format)), size});
+		array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_vertex_nor_tan + (offset * sizeof(geom_nor_tan_format)), size});
 		stream_block.head += size;
 		stream_block.syncval = syncval;
 	}
@@ -831,8 +833,7 @@ u32 renderer_geometry_write_vertices(const geom_position_format* pos_data, const
 u32 renderer_geometry_write_skinned(const geom_skinned_format* data, u32 count)
 {
 	auto offset = state->geom_skinned_vert_size;
-	if(offset + count >= state->geom_skinned_vert_capacity)
-	{	
+	if(offset + count >= state->geom_skinned_vert_capacity) {	
 		log_warn("renderer: out of skinned vertex memory!");
 		return offset;
 	}
@@ -840,7 +841,7 @@ u32 renderer_geometry_write_skinned(const geom_skinned_format* data, u32 count)
 	auto size = count * sizeof(geom_skinned_format);
 	auto& stream_block = stream_buffer_acquire(size);
 	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data, size);
-	state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_skinned_vertex + (offset * sizeof(geom_skinned_format)), size});
+	array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_skinned_vertex + (offset * sizeof(geom_skinned_format)), size});
 	stream_block.head += size;
 	stream_block.syncval = state->transfer_sync + 1;
 	state->geom_skinned_vert_size += count;
@@ -850,8 +851,7 @@ u32 renderer_geometry_write_skinned(const geom_skinned_format* data, u32 count)
 u32 renderer_geometry_write_indices(const geom_index_format* data, u32 count)
 {
 	auto offset = state->geom_index_size;
-	if(offset + count >= state->geom_index_capacity)
-	{
+	if(offset + count >= state->geom_index_capacity) {
 		log_warn("renderer: out of index memory!");
 		return offset;
 	}
@@ -859,7 +859,7 @@ u32 renderer_geometry_write_indices(const geom_index_format* data, u32 count)
 	auto size = count * sizeof(geom_index_format);
 	auto& stream_block = stream_buffer_acquire(size);
 	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data, size);
-	state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_index + (offset * sizeof(geom_index_format)), size});
+	array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_index + (offset * sizeof(geom_index_format)), size});
 	stream_block.head += size;
 	stream_block.syncval = state->transfer_sync + 1;
 	state->geom_index_size += count;
@@ -869,8 +869,7 @@ u32 renderer_geometry_write_indices(const geom_index_format* data, u32 count)
 u32 renderer_geometry_write_clusters(const geom_cluster_format* data, u32 count)
 {
 	auto offset = state->geom_cluster_size;
-	if(offset + count >= state->geom_cluster_capacity)
-	{
+	if(offset + count >= state->geom_cluster_capacity) {
 		log_warn("renderer: out of cluster memory!");
 		return offset;
 	}
@@ -878,7 +877,7 @@ u32 renderer_geometry_write_clusters(const geom_cluster_format* data, u32 count)
 	auto size = count * sizeof(geom_cluster_format);
 	auto& stream_block = stream_buffer_acquire(size);
 	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data, size);
-	state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_cluster + (offset * sizeof(geom_cluster_format)), size});
+	array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_cluster + (offset * sizeof(geom_cluster_format)), size});
 	stream_block.head += size;
 	stream_block.syncval = state->transfer_sync + 1;
 	state->geom_cluster_size += count;
@@ -888,8 +887,7 @@ u32 renderer_geometry_write_clusters(const geom_cluster_format* data, u32 count)
 u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count)
 {
 	auto offset = state->geom_lod_size;
-	if(offset + count >= state->geom_lod_capacity)
-	{
+	if(offset + count >= state->geom_lod_capacity) {
 		log_warn("renderer: out of lod memory!");
 		return offset;
 	}
@@ -897,7 +895,7 @@ u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count)
 	auto size = count * sizeof(geom_lod_format);
 	auto& stream_block = stream_buffer_acquire(size);
 	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data, size);
-	state->bufwrites.push_back({stream_block.data + stream_block.head, state->geometry_lod + (offset * sizeof(geom_lod_format)), size});
+	array_push(&state->bufwrites, {stream_block.data + stream_block.head, state->geometry_lod + (offset * sizeof(geom_lod_format)), size});
 	stream_block.head += size;
 	stream_block.syncval = state->transfer_sync + 1;
 	state->geom_lod_size += count;
@@ -907,13 +905,12 @@ u32 renderer_geometry_write_lods(const geom_lod_format* data, u32 count)
 ResourceID renderer_create_runtime_geometry(const geometry_import_desc& desc)
 {	
 	geometry_resource tmp = r_internal_geom_import(desc);
-	return resource_manager_create(RESOURCE_TYPE_GEOMETRY, (const u8*)&tmp);
+	return resource_manager_create(RESOURCE_TYPE_GEOMETRY, {(const u8*)&tmp, sizeof(tmp)});
 }
 
 renderer_geometry_storage renderer_geometry_get_storage()
 {
-	return
-	{
+	return {
 		state->geometry_vertex_pos,
 		state->geometry_vertex_uv,
 		state->geometry_vertex_nor_tan,
@@ -924,19 +921,18 @@ renderer_geometry_storage renderer_geometry_get_storage()
 	};
 }
 
-void renderer_write_texture(GPUTexture texture, std::span<const u8> data, u32 num_mips, u32 num_layers)
+void renderer_write_texture(GPUTexture texture, Slice<const u8> data, u32 num_mips, u32 num_layers)
 {
-	auto& stream_block = stream_buffer_acquire(data.size());
-	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data.data(), data.size());
-	state->texwrites.push_back({stream_block.data + stream_block.head, texture, num_mips, num_layers});
-	stream_block.head += data.size();
+	auto& stream_block = stream_buffer_acquire(data.len);
+	memcpy(gpu_map_memory(stream_block.data + stream_block.head), data.data, data.len);
+	array_push(&state->texwrites, {stream_block.data + stream_block.head, texture, num_mips, num_layers});
+	stream_block.head += data.len;
 	stream_block.syncval = state->transfer_sync + 1;
 }
 
 void renderer_write_material(u32 offset, const render_material_data& data)
 {
-	if(offset >= state->material_buffer_capacity)
-	{
+	if(offset >= state->material_buffer_capacity) {
 		log_warn("renderer_write_material: index [%u] out of range", offset);
 		return;
 	}
@@ -946,15 +942,14 @@ void renderer_write_material(u32 offset, const render_material_data& data)
 
 void renderer_write_bones(u32 offset, const Mat4f* data, u16 count)
 {
-	if(static_cast<u64>(offset) + count > state->bone_capacity)
-	{
+	if(static_cast<u64>(offset) + count > state->bone_capacity) {
 		log_warn("renderer_write_bones: range [%u, %u) out of bone capacity [0, %u)",
 			offset, offset + count, state->bone_capacity);
 		return;
 	}
 
-	memcpy(state->cpu_bones.data() + offset, data, sizeof(Mat4f) * count);
-	state->bone_dirty_high = std::max(state->bone_dirty_high, offset + count);
+	memcpy(state->cpu_bones.data + offset, data, sizeof(Mat4f) * count);
+	state->bone_dirty_high = u32_max(state->bone_dirty_high, offset + count);
 	state->bones_dirty = true;
 }
 
@@ -964,7 +959,7 @@ bool renderer_bones_flush(GPUCommandBuffer cmd)
 		return false;
 
 	const usize bytes = state->bone_dirty_high * sizeof(Mat4f);
-	const bool copied = renderer_staging_upload(cmd, state->bone_buffer, state->cpu_bones.data(), bytes);
+	const bool copied = renderer_staging_upload(cmd, state->bone_buffer, state->cpu_bones.data, bytes);
 
 	state->bones_dirty = false;
 	state->bone_dirty_high = 0;
@@ -975,24 +970,20 @@ renderer_skinned_geometry_instance renderer_geometry_instantiate_skin(u32 vertex
 {
 	constexpr u32 failure = ~0u;
 
-	if(bone_count == 0)
-	{
+	if(bone_count == 0) {
 		log_error("renderer: cannot instantiate skinned geometry without bones");
 		return {failure, 0u, 0u, 0u, 0u};
 	}
 
 	const u32 new_vtx_offset = renderer_geometry_reserve_vertices(vertex_count);
-	if(new_vtx_offset == failure)
-	{
+	if(new_vtx_offset == failure) {
 		log_error("renderer: out of vertex memory for skinned instance");
 		return {failure, 0u, 0u, 0u, 0u};
 	}
 
 	u32 bone_offset = range_list_alloc(state->free_bone_ranges, bone_count);
-	if(bone_offset == failure)
-	{
-		if(state->bone_size + bone_count > state->bone_capacity)
-		{
+	if(bone_offset == failure) {
+		if(state->bone_size + bone_count > state->bone_capacity) {
 			log_error("renderer: out of bone memory!");
 			range_list_free(state->free_vertex_ranges, new_vtx_offset, vertex_count);
 			return {failure, 0u, 0u, 0u, 0u};

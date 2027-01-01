@@ -1,62 +1,57 @@
-#include <penumbra/renderer.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/shader.hpp>
-#include <penumbra/panic.hpp>
-#include <penumbra/window.hpp>
+#include <penumbra/renderer.h>
+#include <penumbra/gpu.h>
+#include <penumbra/window.h>
 #include <penumbra/math.h>
-#include <penumbra/ui.hpp>
-#include <penumbra/cvar.hpp>
-#include <penumbra/config.hpp>
+#include <penumbra/ui.h>
+#include <penumbra/cvar.h>
+#include <penumbra/config.h>
 #include <penumbra/log.h>
 #include <penumbra/base.h>
-#include <renderer/bloom.hpp>
-#include <renderer/brdf.hpp>
-#include <renderer/resource.hpp>
-#include <renderer/shadowmap.hpp>
-#include <renderer/timing.hpp>
-#include <renderer/transparent.hpp>
-#include <renderer/world.hpp>
-#include <renderer/visbuffer.hpp>
+#include <renderer/bloom.h>
+#include <renderer/brdf.h>
+#include <renderer/resource.h>
+#include <renderer/shadowmap.h>
+#include <renderer/timing.h>
+#include <renderer/transparent.h>
+#include <renderer/world.h>
+#include <renderer/visbuffer.h>
 
+#include <math.h>
 #include <tracy/Tracy.hpp>
-
-#include <cassert>
-#include <cmath>
-#include <format>
-#include <string>
 
 namespace penumbra
 {
 
 struct renderer_context_t
 {
+	Arena rt_arena;
+
 	window_t window;
 
 	u64 gfx_queue_frames[config::renderer_frames_in_flight];
 	u64 compute_queue_frames[config::renderer_frames_in_flight];
 
 	GPUCommandAllocator frame_alloc[config::renderer_frames_in_flight]{};
-	GPUCommandAllocator utility_alloc{0u};
-	u64 utility_timeline{0u};
+	GPUCommandAllocator utility_alloc;
+	u64 utility_timeline;
 
 	s32 frame_index;
-	u32 frame_counter{0};
+	u32 frame_counter;
 
 	GPUSemaphore swapchain_acquire[config::renderer_frames_in_flight];
-	GPUSemaphore swapchain_present[config::renderer_frames_in_flight];
+	Array<GPUSemaphore> swapchain_present;
 
-	GPUTexture cur_swapchain;
-
-	GPUExtent2D last_render_resolution{800u, 600u};
-	GPUExtent2D render_resolution{800u, 600u};
-	GPUTexture output_rt{0u};
-	s32 tonemapper{1};
+	GPUSwapchainImage cur_swapchain;
+	GPUExtent2D last_render_resolution;
+	GPUExtent2D render_resolution;
+	GPUTexture output_rt;
+	s32 tonemapper;
 	GPUPipeline hdr_compose_pso;
 
 	render_environment_data env;
 
 	visibility_buffer visbuffer;
-	std::vector<visbuffer_hook> vb_hooks;
+	Array<visbuffer_hook> vb_hooks;
 
 	GPUTexture depthbuffer_tex;
 	GPUTextureDescriptor depthbuffer;
@@ -117,10 +112,10 @@ static cvar_t wnd_mode
 	.callback = set_wndmode_cvar
 };
 
-static void renderer_gpu_report_hook(std::string& out)
+static void renderer_gpu_report_hook(StringBuilder* sb)
 {
 	const u32 base = u32(renderer->frame_index) * RENDER_GPU_PASS_BANK_SIZE;
-	out += std::format("  frame slot {} (recorded frame {}), timestamp bank {}..{}\n",
+	str_builder_appendf(sb, "  frame slot %u (recorded frame %zu), timestamp bank %u..%u\n",
 		renderer->frame_index, renderer->timing_frame[renderer->frame_index], base, base + RENDER_GPU_PASS_BANK_SIZE - 1);
 
 	for(u32 i = 0; i < RENDER_GPU_PASS_COUNT; i++)
@@ -132,20 +127,20 @@ static void renderer_gpu_report_hook(std::string& out)
 
 		const bool begin_ok = gpu_read_timestamp(base + i * 2, begin_ns, begin_avail);
 		const bool end_ok = gpu_read_timestamp(base + i * 2 + 1, end_ns, end_avail);
+		
+		auto pname = render_gpu_pass_name(render_gpu_pass(i));
+		str_builder_appendf(sb, "  %-9.*s ", (int)pname.len, pname.data);
 
-		std::string state;
 		if(!begin_ok || !end_ok)
-			state = "timestamps unavailable";
+			str_builder_appendf(sb, "timestamps unavailable\n");
 		else if(begin_avail && end_avail)
-			state = std::format("ok ({:.3f} ms)", double(end_ns - begin_ns) / 1e6);
+			str_builder_appendf(sb, "ok (%.3f ms)\n", double(end_ns - begin_ns) / 1e6);
 		else if(begin_avail)
-			state = "STARTED BUT DID NOT COMPLETE - suspect";
+			str_builder_appendf(sb, "not complete\n");
 		else if(end_avail)
-			state = "inconsistent (end written, begin not)";
+			str_builder_appendf(sb, "inconsistent (end written, begin not)\n");
 		else
-			state = "not reached";
-
-		out += std::format("  {:<9} {}\n", render_gpu_pass_name(render_gpu_pass(i)), state);
+			str_builder_appendf(sb, "not reached\n");
 	}
 }
 
@@ -176,7 +171,7 @@ static void renderer_init_rendertargets()
 	gpu_set_texture_debug_name(renderer->hdrbuffer_tex, "hdrbuffer");
 	gpu_texture_layout_transition(cmd, renderer->hdrbuffer_tex, GPU_STAGE_NONE, GPU_STAGE_COMPUTE, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 
-	renderer_bloom_init_rendertarget(renderer->bloom_data, cmd, renderer->render_resolution / 4);
+	renderer_bloom_init_rendertarget(&renderer->rt_arena, renderer->bloom_data, cmd, renderer->render_resolution / 4);
 
 	gpu_pop_label(cmd);
 	renderer_utility_submit(cmd);
@@ -184,6 +179,9 @@ static void renderer_init_rendertargets()
 
 static void renderer_cleanup_rendertargets()
 {
+	if(!renderer->last_render_resolution.x)
+		return;
+
 	renderer_bloom_cleanup_rendertarget(renderer->bloom_data);
 	
 	gpu_destroy_texture(renderer->hdrbuffer_tex);
@@ -194,6 +192,8 @@ static void renderer_cleanup_rendertargets()
 	gpu_free_descriptor(renderer->depthbuffer);
 
 	renderer_visbuffer_cleanup_rendertarget(renderer->visbuffer);
+
+	renderer->rt_arena.pos = 0;
 }
 
 static void renderer_prepare_vb_pointers()
@@ -212,41 +212,20 @@ static void renderer_prepare_vb_pointers()
 	}
 }
 
-static void renderer_init_samplers()
+void renderer_init(Arena* arena, window_t wnd)
 {
-	gpu_create_sampler
-	({
-		.mag_filter = GPU_FILTER_LINEAR,
-		.min_filter = GPU_FILTER_LINEAR,
-		.mip_filter = GPU_FILTER_LINEAR,
-		.address_mode_u = GPU_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.address_mode_v = GPU_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.address_mode_w = GPU_ADDRESS_MODE_CLAMP_TO_EDGE
-	});
+	gpu_init(arena);
 
-	gpu_create_sampler
-	({
-		.mag_filter = GPU_FILTER_LINEAR,
-		.min_filter = GPU_FILTER_LINEAR,
-		.mip_filter = GPU_FILTER_LINEAR,
-		.address_mode_u = GPU_ADDRESS_MODE_REPEAT,
-		.address_mode_v = GPU_ADDRESS_MODE_REPEAT,
-		.address_mode_w = GPU_ADDRESS_MODE_REPEAT,
-		.max_anisotropy = 4.0f
-	});
-}
-
-void renderer_init(window_t wnd)
-{
-	renderer = new renderer_context_t();
+	renderer = arena_push<renderer_context_t>(arena);
 	renderer->window = wnd;
-	
+	renderer->tonemapper = 1;
+	arena_carve(&renderer->rt_arena, arena, "render_target", 64 * 1024);
+
 	cvar_register(&vb_debug);
 	cvar_register(&vb_deferred);
 	cvar_register(&pr_mode);
 	cvar_register(&wnd_mode);
 
-	gpu_init();
 	gpu_set_report_hook(renderer_gpu_report_hook);
 	gpu_swapchain_init(wnd);
 	renderer->frame_index = 0;
@@ -257,42 +236,50 @@ void renderer_init(window_t wnd)
 		renderer->compute_queue_frames[i] = 0;
 
 		renderer->swapchain_acquire[i] = gpu_create_semaphore(0, GPU_SEMAPHORE_BINARY);
-		gpu_set_semaphore_debug_name(renderer->swapchain_acquire[i], std::format("swapchain_acquire[{}]", i));
-		renderer->swapchain_present[i] = gpu_create_semaphore(0, GPU_SEMAPHORE_BINARY);
-		gpu_set_semaphore_debug_name(renderer->swapchain_present[i], std::format("swapchain_present[{}]", i));
+		//FIXME:
+		//gpu_set_semaphore_debug_name(renderer->swapchain_acquire[i], "swapchain_acquire");
+		//gpu_set_semaphore_debug_name(renderer->swapchain_present[i], "swapchain_present");
 	}
+
+	renderer->swapchain_present = array_init<GPUSemaphore>(arena, 8);	
+	for(u32 i = 0; i < 3; i++)	
+		array_push(&renderer->swapchain_present, gpu_create_semaphore(0, GPU_SEMAPHORE_BINARY));
 
 	for(int i = 0; i < config::renderer_frames_in_flight; i++)
 		renderer->frame_alloc[i] = gpu_create_command_allocator(GPU_QUEUE_GRAPHICS);
 	renderer->utility_alloc = gpu_create_command_allocator(GPU_QUEUE_GRAPHICS);
 
-	renderer_resource_state_init();
-	imgui_backend_init(renderer->window);
+	renderer_resource_state_init(arena);
+	imgui_backend_init(renderer->window, arena);
 
 	auto& gpu_props = gpu_get_properties();
 	if(!gpu_props.mesh_shader_support)
 		log_warn("renderer: mesh shaders not supported, using legacy path");
 
-	renderer_world_init();
+	renderer_world_init(arena);
 	renderer_create_view({.is_shadow = false});
 
 	renderer_visbuffer_init(renderer->visbuffer);
-	
-	renderer_init_samplers();
+	renderer->vb_hooks = array_init<visbuffer_hook>(arena, 8);
+
 	renderer->brdflut = renderer_brdf_init();
 
 	renderer_shadow_init(renderer->shadow_data);
 	renderer_transparent_init();
-	renderer_bloom_init(renderer->bloom_data);
+	renderer_bloom_init(arena, renderer->bloom_data);
 
-	renderer->hdr_compose_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/hdr_compose"),
+	auto scratch = scratch_get();
+
+	GPUFormat hdr_compose_targets[] = {GPU_FORMAT_BGRA8_SRGB};
+	renderer->hdr_compose_pso = gpu_create_graphics_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/hdr_compose"),
 	{
-		.color_targets = {GPU_FORMAT_BGRA8_SRGB}
+		.color_targets = Slice<const GPUFormat>{hdr_compose_targets}
 	});
 	gpu_set_pipeline_debug_name(renderer->hdr_compose_pso, "hdr_compose");
 
+	scratch_end(scratch);
+
 	renderer_prepare_vb_pointers();
-	renderer_init_rendertargets();
 }
 
 void renderer_shutdown()
@@ -318,13 +305,11 @@ void renderer_shutdown()
 	for(int i = 0; i < config::renderer_frames_in_flight; i++)
 	{
 		gpu_destroy_command_allocator(renderer->frame_alloc[i]);
-		gpu_destroy_semaphore(renderer->swapchain_acquire[i]);
-		gpu_destroy_semaphore(renderer->swapchain_present[i]);
 	}
 	gpu_destroy_command_allocator(renderer->utility_alloc);
 
 	gpu_set_report_hook(nullptr);
-	delete renderer;
+	renderer = nullptr;
 
 	gpu_shutdown();
 }
@@ -357,15 +342,19 @@ void renderer_next_frame()
 	if(!renderer->output_rt)
 		renderer_update_render_resolution(wm_get_size(renderer->window));
 
+	if(!renderer->render_resolution.x)
+		return;
+
 	if(renderer->render_resolution != renderer->last_render_resolution)
 	{
-		renderer->last_render_resolution = renderer->render_resolution;
 		gpu_wait_idle();
 		//gpu_wait_queue(GPU_QUEUE_GRAPHICS, renderer->gfx_queue_frames[renderer->frame_index]);
 
 	  	//FIXME: defer old framebuffer destruction, no need to wait for queue idle
 		renderer_cleanup_rendertargets();
 		renderer_init_rendertargets();
+		
+		renderer->last_render_resolution = renderer->render_resolution;
 	}
 
 	renderer->frame_index = (renderer->frame_index + 1) % config::renderer_frames_in_flight;
@@ -384,6 +373,9 @@ void renderer_next_frame()
 
 	renderer_read_gpu_timings();
 	renderer->cur_swapchain = gpu_swapchain_acquire_next(renderer->swapchain_acquire[renderer->frame_index]);
+	while(renderer->swapchain_present.len < renderer->cur_swapchain.image_count) {
+		array_push(&renderer->swapchain_present, gpu_create_semaphore(0, GPU_SEMAPHORE_BINARY));
+	}
 	renderer->frame_counter++;
 }
 
@@ -420,7 +412,7 @@ static void renderer_prepare_visbuffer()
 	
 	for(int i = 0; i < 3; i++)
 	{
-		if(i < int(renderer->shadow_data.max_cascades))
+		if(i < int(renderer->shadow_data.num_cascades))
 		{
 			vbconst->cascade_rts[i] = renderer->shadow_data.cascades[i].descriptor.handle;
 			vbconst->cascade_splits[i] = renderer->shadow_data.cascades[i].split_point;
@@ -436,8 +428,8 @@ static void renderer_prepare_visbuffer()
 	vbconst->spot_light_count = 0;
 	vbconst->cluster_sizes = Vec4f
 	{
-		std::ceilf(f32(renderer->render_resolution.x) / 16.0f),
-		std::ceilf(f32(renderer->render_resolution.y) / 8.0f),
+		ceilf(f32(renderer->render_resolution.x) / 16.0f),
+		ceilf(f32(renderer->render_resolution.y) / 8.0f),
 		f32(renderer->shadow_data.csm_debug),
 		0.0f
 	};
@@ -449,8 +441,7 @@ static void renderer_forward_passes(GPUCommandBuffer cmd)
 
 	gpu_begin_renderpass(cmd,
 	{
-		.color_targets =
-		{
+		.color_targets = {
 			{
 			.texture = renderer->hdrbuffer_tex,
 			.load_op = GPU_LOAD_OP_LOAD
@@ -492,15 +483,15 @@ static void renderer_try_compose_output(GPUCommandBuffer cmd)
 	if(!renderer->output_rt)
 		return;
 
-	gpu_begin_renderpass(cmd,
-	{
-		.color_targets =
+	GPURenderTarget color_targets[] = {
 		{
-			{
 			.texture = renderer->output_rt,
 			.load_op = GPU_LOAD_OP_DONTCARE
-			}
 		}
+	};
+	gpu_begin_renderpass(cmd,
+	{
+		.color_targets = Slice<const GPURenderTarget>{color_targets}
 	});
 
 	renderer_hdr_compose(cmd);
@@ -522,7 +513,10 @@ void renderer_process_frame(double dt)
 
 	renderer_resource_copy_async();
 
-	assert(renderer->cur_swapchain);
+	if(!renderer->render_resolution.x)
+		return;
+
+	PENUMBRA_ASSERT(renderer->cur_swapchain.texture);
 
 	auto cmd = gpu_record_commands(renderer->frame_alloc[renderer->frame_index]);
 	gpu_reset_timestamps(cmd, u32(renderer->frame_index) * RENDER_GPU_PASS_BANK_SIZE, RENDER_GPU_PASS_BANK_SIZE);
@@ -530,7 +524,7 @@ void renderer_process_frame(double dt)
 	renderer->timing_frame[renderer->frame_index] = renderer->frame_counter;
 
 	gpu_wait_signal(cmd, GPU_STAGE_RASTER_COLOR_OUTPUT, renderer->swapchain_acquire[renderer->frame_index], 0);
-	gpu_texture_layout_transition(cmd, renderer->cur_swapchain, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
+	gpu_texture_layout_transition(cmd, renderer->cur_swapchain.texture, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_TEXTURE_LAYOUT_UNDEFINED, GPU_TEXTURE_LAYOUT_GENERAL);
 
 	renderer_prepare_visbuffer();
 
@@ -576,10 +570,9 @@ void renderer_process_frame(double dt)
 
 	gpu_begin_renderpass(cmd,
 	{
-		.color_targets =
-		{
+		.color_targets = {
 			{
-			.texture = renderer->cur_swapchain,
+			.texture = renderer->cur_swapchain.texture,
 			.load_op = GPU_LOAD_OP_DONTCARE
 			}
 		}
@@ -591,13 +584,13 @@ void renderer_process_frame(double dt)
 	gpu_end_renderpass(cmd);
 	render_gpu_pass_end(cmd, RENDER_GPU_PASS_COMPOSE);
 
-	gpu_texture_layout_transition(cmd, renderer->cur_swapchain, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_STAGE_ALL, GPU_TEXTURE_LAYOUT_GENERAL, GPU_TEXTURE_LAYOUT_PRESENT);
+	gpu_texture_layout_transition(cmd, renderer->cur_swapchain.texture, GPU_STAGE_RASTER_COLOR_OUTPUT, GPU_STAGE_ALL, GPU_TEXTURE_LAYOUT_GENERAL, GPU_TEXTURE_LAYOUT_PRESENT);
 	render_gpu_pass_end(cmd, RENDER_GPU_PASS_FRAME);
-	gpu_emit_signal(cmd, GPU_STAGE_ALL, renderer->swapchain_present[renderer->frame_index], 0);
+	gpu_emit_signal(cmd, GPU_STAGE_ALL, renderer->swapchain_present[renderer->cur_swapchain.image_index], 0);
 	auto gfx_sync = gpu_submit(GPU_QUEUE_GRAPHICS, cmd);
 	renderer->gfx_queue_frames[renderer->frame_index] = gfx_sync;
 
-	gpu_swapchain_present(GPU_QUEUE_GRAPHICS, renderer->swapchain_present[renderer->frame_index]);
+	gpu_swapchain_present(GPU_QUEUE_GRAPHICS, renderer->swapchain_present[renderer->cur_swapchain.image_index]);
 }
 
 u32 renderer_gfx_frame_index()
@@ -636,8 +629,8 @@ void renderer_update_camera(const render_camera_data& data)
 	vbconst->inv_view = mat4f_inverse(data.view);
 	vbconst->cam_pos = Vec4f{data.position.x, data.position.y, data.position.z, 1.0f};
 	vbconst->exposure = data.exposure;
-	vbconst->cluster_scale = 24.0f / std::log2f(data.zfar / data.znear);
-	vbconst->cluster_bias = -(24.0f * std::log2f(data.znear) / std::log2f(data.zfar / data.znear));
+	vbconst->cluster_scale = 24.0f / log2f(data.zfar / data.znear);
+	vbconst->cluster_bias = -(24.0f * log2f(data.znear) / log2f(data.zfar / data.znear));
 	vbconst->znear = data.znear;
 	vbconst->zfar = data.zfar;
 
@@ -653,7 +646,7 @@ void renderer_update_environment(const render_environment_data& data)
 
 void renderer_hook_visbuffer(const visbuffer_hook& hook)
 {
-	renderer->vb_hooks.push_back(hook);
+	array_push(&renderer->vb_hooks, hook);
 }
 
 }

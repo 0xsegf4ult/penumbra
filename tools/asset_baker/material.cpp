@@ -1,15 +1,10 @@
 #include <penumbra/asset_baker/material.hpp>
 
 #include <penumbra/asset_baker/texture.hpp>
-#include <penumbra/format/material.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/resource_format.hpp>
+#include <penumbra/format/material.h>
+#include <penumbra/resource.h>
+#include <penumbra/resource_format.h>
 #include <penumbra/base.h>
-
-#include <cstdint>
-#include <string>
-#include <utility>
-#include <vector>
 
 namespace penumbra::asset_baker
 {
@@ -17,24 +12,61 @@ namespace penumbra::asset_baker
 namespace
 {
 
+void set_error(String* error, const char* message)
+{
+	if(error)
+		*error = str_from_cstr(message);
+}
+
 template<typename T>
-std::span<const u8> bytes_of(const T* data, size_t count)
+Slice<const u8> bytes_of(const T* data, usize count)
 {
 	return {reinterpret_cast<const u8*>(data), count * sizeof(T)};
 }
 
-void append_bytes(std::vector<u8>& out, const void* data, size_t size)
+void append_bytes(Array<u8>* out, const void* data, usize size)
 {
 	if(size == 0)
 		return;
 
-	const auto* bytes = static_cast<const u8*>(data);
-	out.insert(out.end(), bytes, bytes + size);
+	u8* dst = array_push_uninit(out, size);
+	memcpy(dst, data, size);
 }
+
+struct material_builder
+{
+	Arena* arena;
+	Array<format::dependency_entry> dependencies;
+	Array<u8> strings;
+
+	u32 add(String texture_path, texture_kind kind)
+	{
+		if(texture_path.len == 0)
+			return format::invalid_dependency;
+
+		if(strings.len > UINT32_MAX || texture_path.len > UINT32_MAX)
+			return format::invalid_dependency;
+
+		format::dependency_entry entry{};
+		entry.kind = format::ref_kind::path;
+		entry.tag = static_cast<u32>(kind);
+		entry.expected_type = RESOURCE_TYPE_TEXTURE;
+		entry.flags = 0;
+		entry.path_offset = static_cast<u32>(strings.len);
+		entry.path_length = static_cast<u32>(texture_path.len);
+		append_bytes(&strings, texture_path.data, texture_path.len);
+		array_push(&dependencies, entry);
+		return static_cast<u32>(dependencies.len - 1);
+	}
+};
 
 }
 
-bool build_material_resource(const material_desc& desc, std::vector<u8>& out, std::string& error)
+bool build_material_resource(
+	Arena* arena,
+	const material_desc& desc,
+	Slice<u8>* out,
+	String* error)
 {
 	format::material_meta meta{};
 	meta.albedo[0] = desc.albedo.x;
@@ -57,55 +89,45 @@ bool build_material_resource(const material_desc& desc, std::vector<u8>& out, st
 	meta.clearcoat_factor = desc.clearcoat_factor;
 	meta.clearcoat_roughness_factor = desc.clearcoat_roughness_factor;
 
-	std::vector<format::dependency_entry> dependencies;
-	std::vector<u8> strings;
-
-	auto add_dependency = [&](std::string_view texture_path, texture_kind kind) -> u32
-	{
-		if(texture_path.empty())
-			return format::invalid_dependency;
-
-		if(strings.size() > UINT32_MAX || texture_path.size() > UINT32_MAX)
-			return format::invalid_dependency;
-
-		format::dependency_entry entry{};
-		entry.kind = format::ref_kind::path;
-		entry.tag = static_cast<u32>(kind);
-		entry.expected_type = RESOURCE_TYPE_TEXTURE;
-		entry.flags = 0;
-		entry.path_offset = static_cast<u32>(strings.size());
-		entry.path_length = static_cast<u32>(texture_path.size());
-		append_bytes(strings, texture_path.data(), texture_path.size());
-		dependencies.push_back(entry);
-		return static_cast<u32>(dependencies.size() - 1);
+	material_builder builder{
+		arena,
+		array_init<format::dependency_entry>(arena, 4),
+		array_init<u8>(arena, 64)
 	};
 
-	meta.albedo_dep = add_dependency(desc.albedo_path, texture_kind::albedo);
-	meta.mro_dep = add_dependency(desc.mro_path, texture_kind::mro);
-	meta.normalmap_dep = add_dependency(desc.normalmap_path, texture_kind::normalmap);
-	meta.emissive_dep = add_dependency(desc.emissive_path, texture_kind::emissive);
+	meta.albedo_dep = builder.add(desc.albedo_path, texture_kind::albedo);
+	meta.mro_dep = builder.add(desc.mro_path, texture_kind::mro);
+	meta.normalmap_dep = builder.add(desc.normalmap_path, texture_kind::normalmap);
+	meta.emissive_dep = builder.add(desc.emissive_path, texture_kind::emissive);
 
-	std::vector<format::resource_section_input> sections;
-	sections.push_back({format::RESOURCE_SECTION_MATERIAL_META, 0u, bytes_of(&meta, 1)});
+	format::resource_section_input sections[3];
+	usize section_count = 0;
+	sections[section_count++] = {format::RESOURCE_SECTION_MATERIAL_META, 0u, bytes_of(&meta, 1)};
 
-	if(!dependencies.empty())
+	if(builder.dependencies.len > 0)
 	{
-		sections.push_back({
+		sections[section_count++] = {
 			format::RESOURCE_SECTION_DEPENDENCIES,
 			0u,
-			bytes_of(dependencies.data(), dependencies.size())
-		});
-		sections.push_back({
+			bytes_of(builder.dependencies.data, builder.dependencies.len)
+		};
+		sections[section_count++] = {
 			format::RESOURCE_SECTION_STRINGS,
 			0u,
-			std::span<const u8>{strings.data(), strings.size()}
-		});
+			Slice<const u8>{builder.strings.data, builder.strings.len}
+		};
 	}
 
-	const char* write_error = nullptr;
-	if(!format::write_resource(RESOURCE_TYPE_MATERIAL, format::material_schema_version, sections, out, &write_error))
+	if(!format::write_resource(
+		RESOURCE_TYPE_MATERIAL,
+		format::material_schema_version,
+		{sections, section_count},
+		arena,
+		out,
+		error))
 	{
-		error = write_error ? write_error : "failed to write material resource";
+		if(error && error->len == 0)
+			set_error(error, "failed to write material resource");
 		return false;
 	}
 

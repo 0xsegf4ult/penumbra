@@ -4,10 +4,8 @@
 #include <penumbra/math.h>
 #include <penumbra/transform.h>
 #include <box3d/box3d.h>
-#include <limits>
 
-namespace penumbra
-{
+namespace penumbra {
 
 using physicsBody = b3BodyId;
 using physicsShape = b3ShapeId;
@@ -21,21 +19,18 @@ using physicsCollisionPlane = b3CollisionPlane;
 using physicsPlaneResult = b3PlaneResult;
 using physicsPlaneSolverResult = b3PlaneSolverResult;
 
-enum physicsBodyType : u8
-{
+enum physicsBodyType : u8 {
 	PHYSICS_BODY_STATIC,
 	PHYSICS_BODY_KINEMATIC,
 	PHYSICS_BODY_DYNAMIC
 };
 
-enum physicsMotionType : u8
-{
+enum physicsMotionType : u8 {
 	PHYSICS_MOTION_DISCRETE,
 	PHYSICS_MOTION_CCD
 };
 
-enum physicsShapeType : u8
-{
+enum physicsShapeType : u8 {
 	PHYSICS_SHAPE_SPHERE,
 	PHYSICS_SHAPE_CAPSULE,
 	PHYSICS_SHAPE_BOX,
@@ -45,33 +40,28 @@ enum physicsShapeType : u8
 	PHYSICS_SHAPE_INVALID
 };
 
-struct collision_resource
-{
+struct collision_resource {
 	physicsShapeType shape;
-	Slice<u8> blob;
+	Slice<const u8> blob;
 };
 
-struct physicsBodyDesc
-{
+struct physicsBodyDesc {
 	physicsBodyType type{PHYSICS_BODY_DYNAMIC};
 	physicsMotionType motion{PHYSICS_MOTION_DISCRETE};
-	Vec3f position{0.0f, 0.0f, 0.0f,};
+	Vec3f position{0.0f, 0.0f, 0.0f};
 	Quatf rotation{0.0f, 0.0f, 0.0f, 1.0f};
 };
 
-struct physicsShapeDesc
-{
+struct physicsShapeDesc {
 	u64 userdata{0u};
 };
 
-struct physicsSphere
-{
+struct physicsSphere {
 	Vec3f center;
 	f32 radius;
 };
 
-struct physicsCapsule
-{
+struct physicsCapsule {
 	Vec3f center1;
 	Vec3f center2;
 	f32 radius;
@@ -79,28 +69,23 @@ struct physicsCapsule
 
 static_assert(sizeof(physicsCapsule) == sizeof(b3Capsule));
 
-
-struct physicsHull
-{
+struct physicsHull {
 	const Vec3f* points;
 	s32 num_points;
 };
 
-struct physicsCompoundPart
-{
+struct physicsCompoundPart {
 	const physicsHullData* hull;
 	Vec3f position;
 	Quatf rotation;
 };
 
-struct physicsQueryFilter
-{
-	u64 category{std::numeric_limits<u64>::max()};
-	u64 mask{std::numeric_limits<u64>::max()};
+struct physicsQueryFilter {
+	u64 category{UINT64_MAX};
+	u64 mask{UINT64_MAX};
 };
 
-struct physicsRayResult
-{
+struct physicsRayResult {
 	physicsShape shape;
 	Vec3f point;
 	Vec3f normal;
@@ -108,8 +93,7 @@ struct physicsRayResult
 	bool hit;
 };
 
-struct physicsMoveTrace
-{
+struct physicsMoveTrace {
 	f32 fraction;
 	Vec3f normal;
 };

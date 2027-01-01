@@ -1,18 +1,14 @@
-#include <renderer/shadowmap.hpp>
-#include <renderer/resource.hpp>
-#include <renderer/timing.hpp>
-#include <renderer/world.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/shader.hpp>
+#include <renderer/shadowmap.h>
+#include <renderer/resource.h>
+#include <renderer/timing.h>
+#include <renderer/world.h>
+#include <penumbra/renderer.h>
+#include <penumbra/gpu.h>
 #include <penumbra/math.h>
 #include <penumbra/log.h>
 #include <penumbra/base.h>
-#include <penumbra/cvar.hpp>
-#include <cstring>
+#include <penumbra/cvar.h>
 #include <math.h>
-#include <format>
-#include <vector>
 
 #include <tracy/Tracy.hpp>
 
@@ -23,45 +19,37 @@ static GPUPipeline shadowmap_opaque_pso;
 static GPUPipeline shadowmap_alphamask_pso;
 static GPUDepthStencilDesc shadow_ds;
 
-constexpr u32 CSM_CASCADES = 3;
-
-static cvar_t cvar_max_cascades
-{
+static cvar_t cvar_cascades {
 	.name = "r_csm_cascades",
 	.type = CVAR_TYPE_INT,
-	.int_defv = CSM_CASCADES
+	.int_defv = 3
 };
 
-static cvar_t cvar_csm_lambda
-{
+static cvar_t cvar_csm_lambda {
 	.name = "r_csm_lambda",
 	.type = CVAR_TYPE_FLOAT,
 	.float_defv = 0.7f
 };
 
-static cvar_t cvar_cbias
-{
+static cvar_t cvar_cbias {
 	.name = "r_csm_cbias",
 	.type = CVAR_TYPE_FLOAT,
 	.float_defv = 0.00125f
 };
 
-static cvar_t cvar_nbias
-{
+static cvar_t cvar_nbias {
 	.name = "r_csm_nbias",
 	.type = CVAR_TYPE_FLOAT,
 	.float_defv = 0.275f
 };
 
-static cvar_t cvar_pcf_radius
-{
+static cvar_t cvar_pcf_radius {
 	.name = "r_csm_pcf",
 	.type = CVAR_TYPE_FLOAT,
 	.float_defv = 1.0f
 };
 
-static cvar_t cvar_csm_debug
-{
+static cvar_t cvar_csm_debug {
 	.name = "r_csm_debug",
 	.type = CVAR_TYPE_INT,
 	.int_defv = 0
@@ -69,36 +57,26 @@ static cvar_t cvar_csm_debug
 
 void renderer_shadow_init(render_shadow_data& data)
 {
-	shadowmap_opaque_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/shadowmap_opaque"),
-	{
+	auto scratch = scratch_get();
+	
+	shadowmap_opaque_pso = gpu_create_graphics_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/shadowmap_opaque"), {
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});
 	gpu_set_pipeline_debug_name(shadowmap_opaque_pso, "shadowmap_opaque");
 
-	shadowmap_alphamask_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/shadowmap_alphamask"),
-	{
+	shadowmap_alphamask_pso = gpu_create_graphics_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/shadowmap_alphamask"), {
 		.depth_format = GPU_FORMAT_D16_UNORM
 	});
 	gpu_set_pipeline_debug_name(shadowmap_alphamask_pso, "shadowmap_alphamask");
 
-	shadow_ds = GPUDepthStencilDesc
-	{
+	shadow_ds = GPUDepthStencilDesc {
 		.depth_mode = GPU_DEPTH_READ | GPU_DEPTH_WRITE | GPU_DEPTH_CLAMP,
 		.depth_test = GPU_COMPARE_OP_LESS
 	};
-	
-	gpu_create_sampler
-	({
-		.mag_filter = GPU_FILTER_LINEAR,
-		.min_filter = GPU_FILTER_LINEAR,
-		.mip_filter = GPU_FILTER_LINEAR,
-		.address_mode_u = GPU_ADDRESS_MODE_CLAMP_TO_BORDER,
-		.address_mode_v = GPU_ADDRESS_MODE_CLAMP_TO_BORDER,
-		.address_mode_w = GPU_ADDRESS_MODE_CLAMP_TO_BORDER,
-		.compare_op = GPU_COMPARE_OP_LESS
-	});
 
-	cvar_register(&cvar_max_cascades);
+	scratch_end(scratch);
+	
+	cvar_register(&cvar_cascades);
 	cvar_register(&cvar_csm_lambda);
 	cvar_register(&cvar_cbias);
 	cvar_register(&cvar_nbias);
@@ -107,25 +85,23 @@ void renderer_shadow_init(render_shadow_data& data)
 
 	data.smap_transforms = gpu_allocate_memory(sizeof(Mat4f) * 512 * 2, GPU_MEMORY_MAPPED);
 
-	data.max_cascades = CSM_CASCADES; 
-	data.cascades.resize(data.max_cascades);
+	data.num_cascades = cvar_cascades.int_v; 
 	
-	log_info("renderer_csm_init: %d cascades, %dx%d unorm16 shadowmap", data.max_cascades, CSM_DIM, CSM_DIM);	
+	log_info("renderer_csm_init: %d cascades, %dx%d unorm16 shadowmap", data.num_cascades, CSM_DIM, CSM_DIM);	
 
 	auto cmd = gpu_record_commands(renderer_utility_allocator());
 	gpu_push_label(cmd, "shadow init");
-	for(int i = 0; i < data.max_cascades; i++)
-	{
+	for(int i = 0; i < data.num_cascades; i++) {
 		auto& cascade = data.cascades[i];
 		cascade.dim = CSM_DIM;
 
-		cascade.texture = gpu_create_texture
-		({
+		cascade.texture = gpu_create_texture({
 			.dim = {cascade.dim, cascade.dim, 1u},
 			.format = GPU_FORMAT_D16_UNORM,
 			.usage = GPU_TEXTURE_SAMPLED | GPU_TEXTURE_DEPTH_STENCIL_ATTACHMENT
 		});
-		gpu_set_texture_debug_name(cascade.texture, std::format("shadow_cascade{}", i));
+		//FIXME:
+		//gpu_set_texture_debug_name(cascade.texture, "shadow_cascade");
 
 		cascade.descriptor = gpu_texture_view_descriptor(cascade.texture, {.format = GPU_FORMAT_D16_UNORM});
 		cascade.render_view = renderer_create_view({.is_shadow = true});
@@ -138,8 +114,10 @@ void renderer_shadow_init(render_shadow_data& data)
 
 void renderer_shadow_cleanup(render_shadow_data& data)
 {
-	for(auto& cascade : data.cascades)
-	{
+	for(auto& cascade : data.cascades) {
+		if(!cascade.texture)
+			break;
+
 		gpu_destroy_texture(cascade.texture);
 		gpu_free_descriptor(cascade.descriptor);
 	}
@@ -154,16 +132,14 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 {
 	ZoneScoped;
 
-	data.csm_lambda = std::max(0.0f, cvar_csm_lambda.float_v);
-	data.csm_cbias = std::max(0.0f, cvar_cbias.float_v);
-	data.csm_nbias = std::max(0.0f, cvar_nbias.float_v);
-	data.csm_pcf_radius = std::max(0.0f, cvar_pcf_radius.float_v);
-	data.csm_debug = u32(std::max(0, cvar_csm_debug.int_v));
-	data.max_cascades = std::min(u32(std::max(0, cvar_max_cascades.int_v)), CSM_CASCADES);
-	u32 maxc = data.max_cascades;
+	data.csm_lambda = f32_max(0.0f, cvar_csm_lambda.float_v);
+	data.csm_cbias = f32_max(0.0f, cvar_cbias.float_v);
+	data.csm_nbias = f32_max(0.0f, cvar_nbias.float_v);
+	data.csm_pcf_radius = f32_max(0.0f, cvar_pcf_radius.float_v);
+	data.csm_debug = u32_max(0, cvar_csm_debug.int_v);
+	u32 maxc = data.num_cascades;
 
-	Vec3f frustum_corners[8] =
-	{
+	Vec3f frustum_corners[8] = {
 		Vec3f{-1.0f, 1.0f, 0.0f},
 		Vec3f{1.0f, 1.0f, 0.0f},
 		Vec3f{1.0f, -1.0f, 0.0f},
@@ -179,8 +155,7 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 
 	f32 split_dist[4];
 
-	for(u32 i = 0; i < maxc; i++)
-	{	
+	for(u32 i = 0; i < maxc; i++) {	
 		f32 p = (i + 1) / static_cast<f32>(maxc);
 		f32 log = main_camera.znear * powf(ratio, p);
 		f32 uniform = main_camera.znear + range * p;
@@ -200,27 +175,24 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 	proj_finite[3][2] = main_camera.znear * main_camera.zfar / range;
 
 	Mat4f inv_cam = mat4f_inverse(mat4f_mul(proj_finite, main_camera.view));
-	for(int i = 0; i < 8; i++)
-	{
+	for(int i = 0; i < 8; i++) {
 		Vec4f inv_corner = mat4f_mulv(inv_cam, Vec4f{frustum_corners[i], 1.0f});
 		frustum_corners[i] = inv_corner.xyz / inv_corner.w;
 	}
 		
 	Vec3f forward = light_dir;
-	const Vec3f ref = std::abs(vec3f_dot(forward, vec3f_world_up())) > 0.999f
+	const Vec3f ref = f32_abs(vec3f_dot(forward, vec3f_world_up())) > 0.999f
 		? Vec3f{1.0f, 0.0f, 0.0f}
 		: vec3f_world_up();
 	Vec3f right = vec3f_normalize(vec3f_cross(forward, ref));
 	Vec3f up = vec3f_normalize(vec3f_cross(right, forward));
 
 	f32 prev_split_dist = 0.0f;
-	for(u32 i = 0; i < maxc; i++)
-	{
+	for(u32 i = 0; i < maxc; i++) {
 		auto& cascade = data.cascades[i];
 
 		Vec3f fc_copy[8];
-		for(int j = 0; j < 4; j++)
-		{
+		for(int j = 0; j < 4; j++) {
 			auto dist = frustum_corners[j] - frustum_corners[j + 4];
 			fc_copy[j] = frustum_corners[j + 4] + (dist * split_dist[i]);
 			fc_copy[j + 4] = frustum_corners[j + 4] + (dist * prev_split_dist);
@@ -235,7 +207,7 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 
 		f32 radius = 0.0f;
 		for(int i = 0; i < 8; i++)
-			radius = std::max(radius, vec3f_length(fc_copy[i] - fcenter));
+			radius = f32_max(radius, vec3f_length(fc_copy[i] - fcenter));
 
 		radius = ceilf(radius * 16.0f) / 16.0f;
 
@@ -248,8 +220,7 @@ void renderer_shadow_update(render_shadow_data& data, const render_camera_data& 
 		f32 tY = vec3f_dot(pos, up);
 		f32 tZ = vec3f_dot(pos, forward);
 
-		render_camera_data smap_camera
-		{
+		render_camera_data smap_camera {
 			.view = {
 				right.x,    right.y,    right.z,    -tX,
 				up.x,       up.y,       up.z,       -tY,
@@ -289,8 +260,7 @@ void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd)
 
 	auto geometry_storage = renderer_geometry_get_storage();
 
-	struct ShaderData
-	{
+	struct ShaderData {
 		GPUDevicePointer objects;
 		GPUDevicePointer instances;
 		GPUDevicePointer vertex_pos;
@@ -301,8 +271,7 @@ void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd)
 	shader_data.vertex_pos = gpu_host_to_device_pointer(geometry_storage.vertex_pos);
 	shader_data.smap_data = gpu_host_to_device_pointer(data.smap_transforms) + (512 * renderer_gfx_frame_index() * sizeof(Mat4f));
 
-	struct AMShaderData
-	{
+	struct AMShaderData {
 		GPUDevicePointer objects;
 		GPUDevicePointer instances;
 		GPUDevicePointer materials;
@@ -319,14 +288,11 @@ void renderer_shadow_build(render_shadow_data& data, GPUCommandBuffer cmd)
 
 	gpu_bind_index_buffer(cmd, geometry_storage.index, GPU_INDEX_TYPE_U8);
 	
-	for(u32 i = 0; i < data.max_cascades; i++)
-	{
+	for(u32 i = 0; i < data.num_cascades; i++) {
 		auto& cascade = data.cascades[i];
 
-		gpu_begin_renderpass(cmd,
-		{
-			.depth_target =
-			{
+		gpu_begin_renderpass(cmd, {
+			.depth_target = {
 				.texture = cascade.texture,
 				.load_op = GPU_LOAD_OP_CLEAR,
 				.clear = 1.0f

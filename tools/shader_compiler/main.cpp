@@ -1,18 +1,13 @@
 #include "slang-com-ptr.h"
 #include "slang.h"
 
-#include <penumbra/gpu.hpp>
-#include <penumbra/shader.hpp>
+#include <penumbra/gpu.h>
 #include <penumbra/base.h>
+#include <penumbra/format/shader.h>
 
-#include <array>
-#include <fstream>
-#include <filesystem>
-#include <print>
-#include <string>
+#include <stdio.h>
 
 using Slang::ComPtr;
-using namespace std::literals::string_view_literals;
 
 struct CompileContext
 {
@@ -21,16 +16,17 @@ struct CompileContext
 	u32 pconst_stages = 0;
 	u32 pconst_size = 0;
 
-	std::array<ComPtr<slang::IEntryPoint>, 3> stage_eps;
-	std::array<ComPtr<slang::IComponentType>, 3> stage_pgms;
-	std::array<ComPtr<slang::IBlob>, 3> stage_code;
-	std::array<slang::IMetadata*, 3> stage_meta;
-	std::array<u32, 3> ep_types;
+	ComPtr<slang::IEntryPoint> stage_eps[3];
+	ComPtr<slang::IComponentType> stage_pgms[3];
+	ComPtr<slang::IBlob> stage_code[3];
+	slang::IMetadata* stage_meta[3]{};
+	u32 ep_types[3]{};
 	u32 ep_count = 0;
 };
 
 void reflect_parameter(u32 space, size_t offset, slang::VariableLayoutReflection* param, slang::BindingType btype, CompileContext& ctx)
 {
+	(void)btype;
 	auto ptype = param->getTypeLayout();
        	switch(ptype->getKind())
 	{
@@ -40,14 +36,14 @@ void reflect_parameter(u32 space, size_t offset, slang::VariableLayoutReflection
 		ptype = ptype->getElementTypeLayout();
 		ctx.cbuffer_size = ptype->getSize();
 
-		std::print("ConstantBuffer<{}> size {}", ptype->getType()->getName(), ctx.cbuffer_size);
+		printf("ConstantBuffer<%s> size %u", ptype->getType()->getName(), ctx.cbuffer_size);
 		break;
 	}
 	default:
-		std::print("Unsupported resource");
+		printf("Unsupported resource");
 	}
 
-	std::print(" stages");
+	printf(" stages");
 
 	auto pc = static_cast<SlangParameterCategory>(param->getCategoryByIndex(0));
 	for(u32 i = 0; i < ctx.ep_count; i++)
@@ -58,17 +54,17 @@ void reflect_parameter(u32 space, size_t offset, slang::VariableLayoutReflection
 		{
 			if(ctx.ep_types[i] == 0)
 			{
-				std::print(" VS");
+				printf(" VS");
 				ctx.cbuffer_stages |= penumbra::GPU_STAGE_VERTEX_SHADER;
 			}
 			else if(ctx.ep_types[i] == 1)
 			{
-				std::print(" FS");
+				printf(" FS");
 				ctx.cbuffer_stages |= penumbra::GPU_STAGE_FRAGMENT_SHADER;
 			}
 			else if(ctx.ep_types[i] == 2)
 			{
-				std::print(" CS");
+				printf(" CS");
 				ctx.cbuffer_stages |= penumbra::GPU_STAGE_COMPUTE;
 			}
 		}
@@ -79,12 +75,9 @@ int main(int argc, const char** argv)
 {
 	if(argc < 3)
 	{
-		std::println("Usage: shader_compiler [INPUT] [OUTPUT]");
+		printf("Usage: shader_compiler [INPUT] [OUTPUT]\n");
 		return 0;
 	}
-
-	std::filesystem::path input_path{argv[1]};
-	std::filesystem::path output_path{argv[2]};
 
 	ComPtr<slang::IGlobalSession> global_session;
 	createGlobalSession(global_session.writeRef());
@@ -94,7 +87,7 @@ int main(int argc, const char** argv)
 	target_desc.profile = global_session->findProfile("spirv_1_6");
 	target_desc.forceGLSLScalarBufferLayout = true;
 
-	std::array<slang::CompilerOptionEntry, 5> options =
+	slang::CompilerOptionEntry options[5] =
 	{
 		slang::CompilerOptionEntry 
 		{
@@ -132,16 +125,16 @@ int main(int argc, const char** argv)
 	{
 		.targets = &target_desc,
 		.targetCount = 1,
-		.compilerOptionEntries = options.data(),
-		.compilerOptionEntryCount = options.size()
+		.compilerOptionEntries = options,
+		.compilerOptionEntryCount = 5
 	};
 	global_session->createSession(session_desc, session.writeRef());
 
 	slang::IModule* slang_module = nullptr;
 	ComPtr<slang::IBlob> diag_blob;
-	slang_module = session->loadModule(input_path.c_str(), diag_blob.writeRef());
+	slang_module = session->loadModule(argv[1], diag_blob.writeRef());
 	if(diag_blob)
-		std::println("{}", reinterpret_cast<const char*>(diag_blob->getBufferPointer()));
+		printf("%s\n", reinterpret_cast<const char*>(diag_blob->getBufferPointer()));
 	if(!slang_module)
 		return 1;
 
@@ -158,7 +151,7 @@ int main(int argc, const char** argv)
 		ComPtr<slang::IBlob> pgm_diag;
 		SlangResult result = session->createCompositeComponentType(component_types, 2, ctx.stage_pgms[ctx.ep_count].writeRef(), pgm_diag.writeRef());
 		if(pgm_diag)
-			std::println("{}", reinterpret_cast<const char*>(pgm_diag->getBufferPointer()));
+			printf("%s\n", reinterpret_cast<const char*>(pgm_diag->getBufferPointer()));
 		
 		if(result != 0)
 			return false;
@@ -166,7 +159,7 @@ int main(int argc, const char** argv)
 		ComPtr<slang::IBlob> spirv_diag;
 		SlangResult spv_res = ctx.stage_pgms[ctx.ep_count]->getEntryPointCode(0, 0, ctx.stage_code[ctx.ep_count].writeRef(), spirv_diag.writeRef());
 		if(spirv_diag)
-			std::println("{}", reinterpret_cast<const char*>(spirv_diag->getBufferPointer()));
+			printf("%s\n", reinterpret_cast<const char*>(spirv_diag->getBufferPointer()));
 		if(spv_res != 0)
 			return false;
 
@@ -183,12 +176,12 @@ int main(int argc, const char** argv)
 	
 	if(ctx.ep_count == 0)
 	{
-		std::println("Shader has no valid entry points");
+		printf("Shader has no valid entry points\n");
 		return 1;
 	}
 	
 	slang::ProgramLayout* pgm_layout = ctx.stage_pgms[0]->getLayout();
-	std::println("pgm has {} parameters", pgm_layout->getParameterCount());
+	printf("pgm has %u parameters\n", pgm_layout->getParameterCount());
 	for(u32 i = 0; i < pgm_layout->getParameterCount(); i++)
 	{
 		auto param = pgm_layout->getParameterByIndex(i);
@@ -200,7 +193,7 @@ int main(int argc, const char** argv)
 		auto space = param->getBindingSpace(category);
 		if(category == SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE)
 		{
-			std::println("parameter {} - {} is register space {} ", i, param->getName(), index);
+			printf("parameter %u - %s is register space %llu \n", i, param->getName(), (unsigned long long)index);
 			auto rs_typelayout = param->getTypeLayout();
 			if(rs_typelayout->getKind() == slang::TypeReflection::Kind::ParameterBlock)
 			{
@@ -215,26 +208,26 @@ int main(int argc, const char** argv)
 						if(category == SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT)
 						{
 
-							std::print("space {} binding {} - {} is ", index, binding, field_varlayout->getName());
+							printf("space %llu binding %llu - %s is ", (unsigned long long)index, (unsigned long long)binding, field_varlayout->getName());
 							reflect_parameter(index, binding, field_varlayout, elem_typelayout->getBindingRangeType(field), ctx);
-							std::println();
+							printf("\n");
 						}
 						else
-							std::println("field {} is not descriptor", field);
+							printf("field %u is not descriptor\n", field);
 					}	
 				}
 			}
 			else
 			{
-				std::println("invalid register space type");
+				printf("invalid register space type\n");
 			}
 
 		}
 		else if(category == SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT)
 		{
-			std::print("space {} binding {} - {} is ", space, index, param->getName());
+			printf("space %llu binding %llu - %s is ", (unsigned long long)space, (unsigned long long)index, param->getName());
 			reflect_parameter(space, index, param, pgm_layout->getGlobalParamsTypeLayout()->getBindingRangeType(i), ctx); 
-			std::println();
+			printf("\n");
 		}	
 		else if(category == SLANG_PARAMETER_CATEGORY_PUSH_CONSTANT_BUFFER)
 		{
@@ -247,11 +240,12 @@ int main(int argc, const char** argv)
 				size = ptype->getSize();
 			}
 
-			std::println("parameter {} - {} is PushConstant<{}> size {}", index, param->getName(), ptype->getType()->getName(), size);
+			printf("parameter %llu - %s is PushConstant<%s> size %llu\n", (unsigned long long)index, param->getName(), ptype->getType()->getName(), (unsigned long long)size);
 			if(size > 64)
-				std::println("PushConstant larger than 64 bytes");
+				printf("PushConstant larger than 64 bytes\n");
 
-			ctx.pconst_size = std::max(ctx.pconst_size, static_cast<u32>(size));
+			const u32 size_u32 = static_cast<u32>(size);
+			ctx.pconst_size = ctx.pconst_size > size_u32 ? ctx.pconst_size : size_u32;
 			for(u32 ep = 0; ep < ctx.ep_count; ep++)
 			{
 				if(ctx.ep_types[ep] == 0)
@@ -278,7 +272,7 @@ int main(int argc, const char** argv)
 			if(category == SLANG_PARAMETER_CATEGORY_PUSH_CONSTANT_BUFFER || category == SLANG_PARAMETER_CATEGORY_UNIFORM)
 			{
 				auto ptype = param->getTypeLayout();
-				std::println("entrypoint {} param {} - {} is PushConstant<{}> size {}", ep, i, param->getName(), ptype->getType()->getName(), ptype->getSize(category));
+				printf("entrypoint %u param %u - %s is PushConstant<%s> size %llu\n", ep, i, param->getName(), ptype->getType()->getName(), (unsigned long long)ptype->getSize(category));
 				accum_pcb_size += static_cast<u32>(ptype->getSize(category));
 
 			}	
@@ -287,22 +281,22 @@ int main(int argc, const char** argv)
 		if(accum_pcb_size)
 		{
 			if(accum_pcb_size > 64)
-				std::println("PushConstant larger than 64 bytes");
+				printf("PushConstant larger than 64 bytes\n");
 
-			ctx.pconst_size = std::max(ctx.pconst_size, accum_pcb_size);
+			ctx.pconst_size = ctx.pconst_size > accum_pcb_size ? ctx.pconst_size : accum_pcb_size;
 			if(ctx.ep_types[ep] == 0)
 			{
-				std::print(" VS");
+				printf(" VS");
 				ctx.pconst_stages |= penumbra::GPU_STAGE_VERTEX_SHADER;
 			}
 			else if(ctx.ep_types[ep] == 1)
 			{
-				std::print(" FS");
+				printf(" FS");
 				ctx.pconst_stages |= penumbra::GPU_STAGE_FRAGMENT_SHADER;
 			}
 			else if(ctx.ep_types[ep] == 2)
 			{
-				std::print(" CS");
+				printf(" CS");
 				ctx.pconst_stages |= penumbra::GPU_STAGE_COMPUTE;
 			}
 		}
@@ -311,45 +305,59 @@ int main(int argc, const char** argv)
 	{
 	using namespace penumbra;
 
-	std::ofstream out{argv[2], std::ios::binary};
-	std::array<u32, 5> code_offsets;
+	FILE* out = fopen(argv[2], "wb");
+	if(!out)
+	{
+		fprintf(stderr, "shader_compiler: failed to open %s for writing\n", argv[2]);
+		return 1;
+	}
 
-	ShaderFileFormat::Header header;
-	header.cbuffer_stages = ctx.cbuffer_stages;
-	header.cbuffer_size = ctx.cbuffer_size;
-	header.pcb_size = ctx.pconst_size;
-	header.pcb_stages = ctx.pconst_stages;
-	header.num_stages = ctx.ep_count;
-	out.seekp(sizeof(ShaderFileFormat::Header) + sizeof(ShaderFileFormat::Stage) * ctx.ep_count);
+	format::shader_meta meta{};
+	meta.magic = format::shader_schema_magic;
+	meta.version = format::shader_schema_version;
+	meta.cbuf_size = ctx.cbuffer_size;
+	meta.pcb_size = ctx.pconst_size;
+	meta.stage0_bytes = 0;
+	meta.stage1_bytes = 0;
+
+	fseek(out, sizeof(format::shader_meta), SEEK_SET);
+
+	for(u32 i = 0; i < ctx.ep_count; i++)
+	{
+		fwrite(ctx.stage_code[i]->getBufferPointer(), 1, ctx.stage_code[i]->getBufferSize(), out);
+	}
 	
-	for(u32 i = 0; i < ctx.ep_count; i++)
+	auto type_to_stage = [](u32 type) -> u32
 	{
-		code_offsets[i] = static_cast<u32>(out.tellp());
-		out.write(reinterpret_cast<const char*>(ctx.stage_code[i]->getBufferPointer()), ctx.stage_code[i]->getBufferSize());
+		switch(type) {
+		case 0:
+			return GPU_STAGE_VERTEX_SHADER;
+		case 1:
+			return GPU_STAGE_FRAGMENT_SHADER;
+		case 2:
+			return GPU_STAGE_COMPUTE;
+		}
+
+		return GPU_STAGE_NONE;
+	};
+
+	if(ctx.ep_count >= 1) {
+		meta.stage0_type = type_to_stage(ctx.ep_types[0]);
+		meta.stage0_bytes = ctx.stage_code[0]->getBufferSize();
 	}
 
-	out.seekp(sizeof(ShaderFileFormat::Header));
-	for(u32 i = 0; i < ctx.ep_count; i++)
-	{
-		ShaderFileFormat::Stage stg;
-		if(ctx.ep_types[i] == 0)
-			stg.stage = GPU_STAGE_VERTEX_SHADER;
-		else if(ctx.ep_types[i] == 1)
-			stg.stage = GPU_STAGE_FRAGMENT_SHADER;
-		else if(ctx.ep_types[i] == 2)
-			stg.stage = GPU_STAGE_COMPUTE;
-
-		stg.code_size = ctx.stage_code[i]->getBufferSize();
-		stg.code_offset = code_offsets[i];
-
-		out.write(reinterpret_cast<const char*>(&stg), sizeof(ShaderFileFormat::Stage));
+	if(ctx.ep_count >= 2) {
+		meta.stage1_type = type_to_stage(ctx.ep_types[1]);
+		meta.stage1_bytes = ctx.stage_code[1]->getBufferSize();
 	}
-	out.seekp(0);
-	out.write(reinterpret_cast<const char*>(&header), sizeof(ShaderFileFormat::Header));
+
+	fseek(out, 0, SEEK_SET);
+	fwrite(&meta, 1, sizeof(format::shader_meta), out);
+	fclose(out);
 
 	}	
 	
-	std::println("compiled shader {}", argv[1]);
+	printf("compiled shader %s\n", argv[1]);
 
 	return 0;
 }

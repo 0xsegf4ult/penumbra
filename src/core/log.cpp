@@ -37,6 +37,7 @@ static const char* level_tag(LogLevel lvl)
         case LOG_INFO:  return "INFO ";
         case LOG_WARN:  return "WARN ";
         case LOG_ERROR: return "ERROR";
+	case LOG_RAW:   return "";
     }
     return "?????";
 }
@@ -59,7 +60,7 @@ static void ring_push_line(LogLevel lvl, const char* line, u32 len)
         len = LOG_TEXT_RING_CAP - 1;
     }
 
-    // Wrap cleanly to offset 0 so every StringU8 slice stays contiguous in memory
+    // Wrap cleanly to offset 0 so every String slice stays contiguous in memory
     if (g_log->text_head + len + 1 > LOG_TEXT_RING_CAP) {
         g_log->text_head = 0;
     }
@@ -167,6 +168,33 @@ void log_write(LogLevel lvl, const char* file, s32 line, const char* fmt, ...)
     }
 }
 
+void log_print_str(String text)
+{
+	ring_push_line(LOG_RAW, text.data, text.len);
+	fwrite(text.data, 1, text.len, stdout);
+}
+
+void log_print(const char* fmt, ...)
+{
+	char buf[LOG_MAX_LINE_LEN];
+
+	va_list args;
+	va_start(args, fmt);
+	s32 msg_len = stbsp_vsnprintf(buf, sizeof(buf) - 1, fmt, args);
+	va_end(args);
+
+	u32 total_len = 0;
+	if(msg_len > 0) {
+		u32 avail = static_cast<u32>(sizeof(buf)) - 1;
+		total_len += (static_cast<u32>(msg_len) < avail) ? static_cast<u32>(msg_len) : avail;
+	}
+
+	ring_push_line(LOG_RAW, buf, total_len);
+	buf[total_len] = '\0';
+
+	fwrite(buf, 1, total_len + 1, stdout);
+}
+
 u32 log_get_entry_count() 
 {
     return g_log->entry_count;
@@ -179,9 +207,9 @@ LogEntry log_get_entry(u32 index)
     return g_log->entries[slot];
 }
 
-StringU8 log_get_entry_text(LogEntry entry) 
+String log_get_entry_text(LogEntry entry) 
 {
-    return StringU8{(const u8*)g_log->text_ring + entry.offset, entry.len};
+    return String{g_log->text_ring + entry.offset, entry.len};
 }
 
 void log_clear_ring() 

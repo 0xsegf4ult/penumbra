@@ -1,13 +1,10 @@
 #pragma once
 
 #include <penumbra/base.h>
-#include <utility>
 
-namespace penumbra
-{
+namespace penumbra {
 
-enum resource_type : u16
-{
+enum resource_type : u16 {
         RESOURCE_TYPE_GEOMETRY,
         RESOURCE_TYPE_TEXTURE,
         RESOURCE_TYPE_MATERIAL,
@@ -22,7 +19,7 @@ using ResourceID = u64;
 
 constexpr ResourceID resource_id_new(resource_type type, u16 generation, u32 handle)
 {
-        return static_cast<u64>(std::to_underlying(type)) << 48 | static_cast<u64>(generation) << 32 | handle;
+        return static_cast<u64>(type) << 48 | static_cast<u64>(generation) << 32 | handle;
 }
 
 constexpr resource_type resource_id_type(ResourceID res)

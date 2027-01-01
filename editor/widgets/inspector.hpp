@@ -6,14 +6,14 @@
 namespace penumbra
 {
 
-class Inspector : public Widget
+struct Inspector
 {
-public:
-	Inspector(WorldState* ws);
-
-	void on_draw() override;
-private:
+	Widget widget;
 	WorldState* world{nullptr};
+
+	explicit Inspector(WorldState* ws);
+
+	void on_draw();
 };
 
 }

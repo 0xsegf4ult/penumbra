@@ -1,12 +1,9 @@
-#include <penumbra/penumbra.hpp>
+#include <penumbra/penumbra.h>
 
 #include <core.hpp>
 #include <world/state.hpp>
 
 #include <tracy/Tracy.hpp>
-
-#include <chrono>
-#include <cmath>
 
 using namespace penumbra;
 
@@ -44,13 +41,17 @@ int main(int argc, const char** argv)
 {
 	penumbra_init({.window_title = "penumbra_editor"});
 	vfs_mount("common.pkg");
-	
-	auto world_state = std::make_unique<WorldState>();
-	auto editor = std::make_unique<Editor>(penumbra_get_window(), world_state.get(), argc, argv);
 
-	penumbra_run(editor.get(), prepare_update, call_fupd, call_vupd);
+	Arena arena{};
+	arena_init(&arena, "editor", 32 * 1024 * 1024);
 
-	editor.reset();
+	{
+		WorldState world_state{&arena};
+		Editor editor{penumbra_get_window(), &world_state, &arena, argc, argv};
 
+		penumbra_run(&editor, prepare_update, call_fupd, call_vupd);
+	}
+
+	arena_free(&arena);
 	penumbra_shutdown();
 }

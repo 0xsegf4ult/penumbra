@@ -1,14 +1,12 @@
 #pragma once
 
-#include <penumbra/resource_format.hpp>
+#include <penumbra/resource_format.h>
 
-namespace penumbra::format
-{
+namespace penumbra::format {
 
 constexpr u16 material_schema_version = 1;
 
-struct material_meta
-{
+struct material_meta {
 	float albedo[4];
 	float roughness;
 	float metallic;

@@ -3,10 +3,6 @@
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
-#include <filesystem>
-#include <string>
-#include <vector>
-
 namespace penumbra::asset_baker
 {
 
@@ -14,8 +10,8 @@ namespace penumbra::asset_baker
 // physics shapes and property blobs mean; the baker only serializes the engine container.
 struct manifest_mesh_entry
 {
-	std::string geometry;
-	std::string material;
+	String geometry;
+	String material;
 	Mat4f transform{mat4f_identity()};
 };
 
@@ -31,7 +27,7 @@ enum manifest_shape_type : u32
 struct manifest_physics_entry
 {
 	u32 shape_type{0};
-	std::string resource;
+	String resource;
 	Vec3f center{0.0f, 0.0f, 0.0f};
 	Quatf rotation{quatf_identity()};
 	Vec3f half_extent{0.0f, 0.0f, 0.0f};
@@ -41,24 +37,26 @@ struct manifest_entity_entry
 {
 	u32 class_id{0};
 	Mat4f transform{mat4f_identity()};
-	std::vector<u8> blob;
+	Slice<const u8> blob;
 };
 
 struct manifest_data
 {
-	std::vector<manifest_mesh_entry> meshes;
-	std::vector<manifest_physics_entry> physics;
-	std::vector<manifest_entity_entry> entities;
+	Slice<const manifest_mesh_entry> meshes;
+	Slice<const manifest_physics_entry> physics;
+	Slice<const manifest_entity_entry> entities;
 };
 
 bool build_world_manifest(
+	Arena* arena,
 	const manifest_data& data,
-	std::vector<u8>& out,
-	std::string& error);
+	Slice<u8>* out,
+	String* error = nullptr);
 
 bool write_world_manifest(
-	const std::filesystem::path& path,
+	Arena* arena,
+	String path,
 	const manifest_data& data,
-	std::string& error);
+	String* error = nullptr);
 
 }

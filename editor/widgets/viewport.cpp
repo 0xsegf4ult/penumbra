@@ -3,24 +3,47 @@
 #include <world/state.hpp>
 #include <world/components/render.hpp>
 
-#include <penumbra/input.hpp>
+#include <penumbra/input.h>
 #include <penumbra/ecs.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/shader.hpp>
+#include <penumbra/gpu.h>
+#include <penumbra/renderer.h>
 #include <penumbra/transform.h>
-#include <penumbra/ui.hpp>
+#include <penumbra/ui.h>
 #include <penumbra/base.h>
 
 namespace penumbra
 {
 
-Viewport::Viewport(GPUTextureDescriptor* rt, WorldState* ws) : Widget("Viewport", ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse), render_target{rt}, world{ws}
+static void viewport_configure(Widget* widget, void* userdata)
 {
-	vb_picking_cs = gpu_create_compute_pipeline(load_shader("engine://shaders/visbuffer_picking"));
+	(void)widget;
+	static_cast<Viewport*>(userdata)->configure();
+}
+
+static void viewport_on_draw(Widget* widget, void* userdata)
+{
+	(void)widget;
+	static_cast<Viewport*>(userdata)->on_draw();
+}
+
+Viewport::Viewport(GPUTextureDescriptor* rt, WorldState* ws) : render_target{rt}, world{ws}
+{
+	widget_init(
+		widget,
+		"Viewport",
+		ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
+		viewport_configure,
+		viewport_on_draw,
+		this);
+
+	auto scratch = scratch_get();
+
+	vb_picking_cs = gpu_create_compute_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/visbuffer_picking"));
 	gpu_set_pipeline_debug_name(vb_picking_cs, "visbuffer_picking");
+	scratch_end(scratch);
+
 	picking_buffer = gpu_allocate_memory(sizeof(uint32_t), GPU_MEMORY_READBACK, GPU_BUFFER_STORAGE);
-	renderer_hook_visbuffer([this](GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index){object_picking(cmd, vb_data, frame_index);});
+	//renderer_hook_visbuffer([this](GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index){object_picking(cmd, vb_data, frame_index);});
 }
 
 Viewport::~Viewport()
@@ -66,7 +89,7 @@ void Viewport::on_draw()
 {
 	auto g_root_x = ImGui::GetWindowPos().x + ImGui::GetCursorPosX();
 	auto g_root_y = ImGui::GetWindowPos().y + ImGui::GetCursorPosY();
-	ImGui::Image(ImTextureID(intptr_t(render_target)), ImVec2(size.x, size.y), ImVec2(0, 0), ImVec2(1, 1));
+	ImGui::Image(ImTextureID(intptr_t(render_target)), ImVec2(widget.size.x, widget.size.y), ImVec2(0, 0), ImVec2(1, 1));
 	
 	auto& camera_transform = world->entities.get<Transform>(world->main_camera);
 	if(tool != ViewportTool::Fly && ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Middle))
@@ -128,8 +151,8 @@ void Viewport::on_draw()
 
 	transform_gizmo(g_root_x, g_root_y);
 
-	picking_pos.x = std::min(u32(ImGui::GetIO().MousePos.x - g_root_x), size.x);
-	picking_pos.y = std::min(u32(ImGui::GetIO().MousePos.y - g_root_y), size.y);
+	picking_pos.x = u32_min(u32(ImGui::GetIO().MousePos.x - g_root_x), widget.size.x);
+	picking_pos.y = u32_min(u32(ImGui::GetIO().MousePos.y - g_root_y), widget.size.y);
 	u32 object_id = *reinterpret_cast<u32*>(gpu_map_memory(picking_buffer));
 
 	if(ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGuizmo::IsUsing())
@@ -162,7 +185,7 @@ void Viewport::transform_gizmo(f32 root_x, f32 root_y)
 
 	ImGuizmo::SetOrthographic(false);
 	ImGuizmo::SetDrawlist();
-	ImGuizmo::SetRect(root_x, root_y, float(size.x), float(size.y));
+	ImGuizmo::SetRect(root_x, root_y, float(widget.size.x), float(widget.size.y));
 
 	// ImGuizmo uses OpenGL NDC
 	proj[1][1] *= -1.0f;

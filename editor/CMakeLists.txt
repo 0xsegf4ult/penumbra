@@ -5,6 +5,7 @@ target_link_libraries(editor PUBLIC penumbra::engine PRIVATE meshoptimizer)
 target_sources(editor PRIVATE
 	import/geometry.cpp
 	world/state.cpp
+	world/terrain.cpp
 	widgets/console.cpp
 	widgets/inspector.cpp
 	widgets/scenegraph.cpp

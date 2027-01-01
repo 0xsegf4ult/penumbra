@@ -1,20 +1,17 @@
 #pragma once
 
-#include <penumbra/resource_format.hpp>
+#include <penumbra/resource_format.h>
 
-namespace penumbra::format
-{
+namespace penumbra::format {
 
 constexpr u16 geometry_schema_version = 1;
 
-enum class geometry_vertex_format : u32
-{
+enum class geometry_vertex_format : u32 {
 	static_mesh = 0,
 	skinned = 1
 };
 
-struct geometry_meta
-{
+struct geometry_meta {
 	u32 vertex_format;
 	u32 vertex_count;
 	u32 index_count;

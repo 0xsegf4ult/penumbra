@@ -1,13 +1,8 @@
 #pragma once
 
-#include <penumbra/format/texture.hpp>
-#include <penumbra/gpu.hpp>
+#include <penumbra/format/texture.h>
+#include <penumbra/gpu.h>
 #include <penumbra/base.h>
-
-#include <filesystem>
-#include <span>
-#include <string>
-#include <vector>
 
 namespace penumbra::asset_baker
 {
@@ -44,20 +39,22 @@ constexpr u32 texture_mip_levels(u32 width, u32 height)
 
 // Decodes an encoded image (PNG/JPEG/...) and bakes it into a compressed texture resource.
 bool build_texture_resource_from_image(
-	std::span<const u8> file_bytes,
+	Arena* arena,
+	Slice<const u8> file_bytes,
 	texture_kind kind,
-	std::vector<u8>& out,
-	std::string& error);
+	Slice<u8>* out,
+	String* error = nullptr);
 
 // Bakes RGBA8 pixels into a compressed, mip-chained texture resource.
 bool build_texture_resource_from_pixels(
+	Arena* arena,
 	u32 width,
 	u32 height,
-	std::span<const u8> rgba8_pixels,
+	Slice<const u8> rgba8_pixels,
 	u32 original_channels,
 	texture_kind kind,
-	std::vector<u8>& out,
-	std::string& error);
+	Slice<u8>* out,
+	String* error = nullptr);
 
 // Wraps already-compressed texture data into an engine texture resource.
 struct texture_data_desc
@@ -69,18 +66,20 @@ struct texture_data_desc
 	u32 depth{1};
 	u32 mip_count{1};
 	u32 layer_count{1};
-	std::span<const u8> data;
-	std::span<const format::texture_subresource> subresources;
+	Slice<const u8> data;
+	Slice<const format::texture_subresource> subresources;
 };
 
 bool build_texture_resource(
+	Arena* arena,
 	const texture_data_desc& desc,
-	std::vector<u8>& out,
-	std::string& error);
+	Slice<u8>* out,
+	String* error = nullptr);
 
 bool write_texture_asset(
-	const std::filesystem::path& path,
+	Arena* arena,
+	String path,
 	const texture_data_desc& desc,
-	std::string& error);
+	String* error = nullptr);
 
 }

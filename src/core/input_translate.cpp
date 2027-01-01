@@ -1,16 +1,19 @@
-#include <penumbra/input_keys.hpp>
+#include <penumbra/input_keys.h>
+#include <penumbra/base.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_mouse.h>
-#include <array>
-#include <cctype>
-#include <string_view>
+#include <ctype.h>
 
 namespace penumbra
 {
 
+struct keycode_lookup_t { keycode_t data[SDL_SCANCODE_COUNT]; };
+struct scancode_lookup_t { SDL_Scancode data[SDL_SCANCODE_COUNT]; };
+
 constexpr auto sdl_to_key_lookup = []()
 {
-	std::array<keycode_t, SDL_SCANCODE_COUNT> data{};
+	keycode_lookup_t lookup{};
+	auto& data = lookup.data;
 
 	data[SDL_SCANCODE_0] = KEY_0;
 	data[SDL_SCANCODE_1] = KEY_1;
@@ -116,27 +119,28 @@ constexpr auto sdl_to_key_lookup = []()
 	data[SDL_SCANCODE_RGUI] = KEY_RGUI;
 	data[SDL_SCANCODE_APPLICATION] = KEY_APP;
 
-	return data;
+	return lookup;
 }();
 
 constexpr auto key_to_sdl_lookup = []()
 {
-	std::array<SDL_Scancode, SDL_SCANCODE_COUNT> data{};
+	scancode_lookup_t lookup{};
+	auto& data = lookup.data;
 
 	for(int i = 0; i < SDL_SCANCODE_COUNT; i++)
-		data[sdl_to_key_lookup[i]] = SDL_Scancode(i);
+		data[sdl_to_key_lookup.data[i]] = SDL_Scancode(i);
 
-	return data;
+	return lookup;
 }();	
 
 keycode_t sdl_scancode_parse(SDL_Scancode scancode)
 {
-	return sdl_to_key_lookup[scancode]; 
+	return sdl_to_key_lookup.data[scancode]; 
 }
 
 SDL_Scancode keycode_to_sdl_key(keycode_t key)
 {
-	return key_to_sdl_lookup[key];
+	return key_to_sdl_lookup.data[key];
 }
 
 keycode_t sdl_mouse_parse(u8 button)
@@ -160,7 +164,7 @@ keycode_t sdl_mouse_parse(u8 button)
 
 struct keyname_t
 {
-	std::string_view name;
+	String name;
 	keycode_t key;
 };
 
@@ -242,25 +246,25 @@ constexpr keyname_t key_names[] =
 	{"mwheeldown", MOUSE_WHEEL_DOWN}
 };
 
-static bool iequal(std::string_view sv1, std::string_view sv2)
+static bool iequal(String sv1, String sv2)
 {
-	if(sv1.size() != sv2.size())
+	if(sv1.len != sv2.len)
 		return false;
 
-	for(size_t i = 0; i < sv1.size(); i++)
+	for(usize i = 0; i < sv1.len; i++)
 	{
-		if(std::tolower(sv1[i]) != std::tolower(sv2[i]))
+		if(tolower(sv1[i]) != tolower(sv2[i]))
 			return false;
 	}
 
 	return true;
 }
 
-keycode_t string_to_keycode(std::string_view string)
+keycode_t string_to_keycode(String string)
 {
-	if(string.length() == 1)
+	if(string.len == 1)
 	{
-		char key = std::tolower(string[0]);
+		char key = tolower(string[0]);
 		if(key >= '0' && key <= '9')
 			return keycode_t(KEY_0 + (key - '0'));
 		if(key >= 'a' && key <= 'z')
@@ -276,19 +280,19 @@ keycode_t string_to_keycode(std::string_view string)
 	return KEY_NONE;
 }
 
-constexpr const char* number_cstrs[] =
+constexpr String number_cstrs[] =
 {
 	"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
 };
 
-constexpr const char* alpha_cstrs[] =
+constexpr String alpha_cstrs[] =
 {
 	"a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
 	"k", "l", "m", "n", "o", "p", "q", "r", "s", "t",
 	"u", "v", "w", "x", "y", "z"
 };
 
-std::string_view keycode_to_string(keycode_t keycode)
+String keycode_to_string(keycode_t keycode)
 {
 	if(keycode >= KEY_0 && keycode <= KEY_9)
 		return number_cstrs[keycode - KEY_0];

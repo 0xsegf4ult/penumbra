@@ -1,6 +1,5 @@
-#include <penumbra/window.hpp>
-#include <penumbra/input.hpp>
-#include <penumbra/panic.hpp>
+#include <penumbra/window.h>
+#include <penumbra/input.h>
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
@@ -14,7 +13,6 @@
 
 #include <tracy/Tracy.hpp>
 
-#include <format>
 
 namespace penumbra
 {
@@ -54,10 +52,8 @@ void wm_message_box(const char* title, const char* message, WM_MSGBOX_TYPE type)
 window_t wm_create_window(const char* title, Vec2u wnd_size)
 {
 	SDL_Window* wnd = SDL_CreateWindow(title, wnd_size.w, wnd_size.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
-
-	auto msg = std::format("Failed to create window: {}", SDL_GetError());
 	if(!wnd)
-		panic(msg.c_str());
+		panic("Failed to create window: %s", SDL_GetError());
 
 	return reinterpret_cast<window_t>(wnd);
 }

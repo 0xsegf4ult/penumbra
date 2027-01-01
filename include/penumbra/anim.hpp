@@ -2,8 +2,6 @@
 
 #include <penumbra/base.h>
 #include <penumbra/transform.h>
-#include <string>
-#include <vector>
 
 namespace penumbra
 {
@@ -55,14 +53,14 @@ struct anim_channel
 	animation_path_t path;
 	animation_interp_t interp;
 
-	std::vector<f32> timestamps;
-	std::vector<f32> values;
+	Array<f32> timestamps;
+	Array<f32> values;
 };
 
 struct animation_resource
 {
-	std::string name;
-	std::vector<anim_channel> channels;
+	String name;
+	Array<anim_channel> channels;
 
 	f32 start_time;
 	f32 end_time;
@@ -70,12 +68,12 @@ struct animation_resource
 
 struct skeleton_resource
 {
-	std::string name;
+	String name;
 
-	std::vector<std::string> bone_names;
-	std::vector<Transform> bone_transforms;
-	std::vector<u16> bone_parents;
-	std::vector<Mat4f> bone_inv_bind_matrices;
+	Array<String> bone_names;
+	Array<Transform> bone_transforms;
+	Array<u16> bone_parents;
+	Array<Mat4f> bone_inv_bind_matrices;
 
 	u16 bone_count;
 };

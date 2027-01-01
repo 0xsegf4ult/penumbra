@@ -1,9 +1,5 @@
-#include <penumbra/resource_format.hpp>
-#include <penumbra/format/texture.hpp>
-
-#include <algorithm>
-#include <cstddef>
-#include <cstring>
+#include <penumbra/resource_format.h>
+#include <penumbra/format/texture.h>
 
 namespace penumbra::format
 {
@@ -11,9 +7,9 @@ namespace penumbra::format
 namespace
 {
 
-u32 checksum_step(u32 hash, const u8* data, size_t size)
+u32 checksum_step(u32 hash, const u8* data, usize size)
 {
-	for(size_t i = 0; i < size; i++)
+	for(usize i = 0; i < size; i++)
 	{
 		hash ^= static_cast<u32>(data[i]);
 		hash *= 0x1000193u;
@@ -22,7 +18,7 @@ u32 checksum_step(u32 hash, const u8* data, size_t size)
 	return hash;
 }
 
-void set_error(const char** error, const char* message)
+void set_error(String* error, String message)
 {
 	if(error)
 		*error = message;
@@ -30,17 +26,18 @@ void set_error(const char** error, const char* message)
 
 }
 
-u32 resource_checksum(std::span<const u8> bytes)
+u32 resource_checksum(Slice<const u8> bytes)
 {
-	return checksum_step(0x811c9dc5u, bytes.data(), bytes.size());
+	return checksum_step(0x811c9dc5u, bytes.data, bytes.len);
 }
 
 bool write_resource(
 	resource_type type,
 	u16 schema_version,
-	std::span<const resource_section_input> sections,
-	std::vector<u8>& out,
-	const char** error)
+	Slice<const resource_section_input> sections,
+	Arena* arena,
+	Slice<u8>* out,
+	String* error)
 {
 	if(type >= RESOURCE_TYPE_COUNT)
 	{
@@ -48,36 +45,25 @@ bool write_resource(
 		return false;
 	}
 
-	if(sections.size() > 1024)
+	if(sections.len > 1024)
 	{
 		set_error(error, "too many resource sections");
 		return false;
 	}
 
-	struct layout_section
-	{
-		u32 kind;
-		u32 flags;
-		u64 offset;
-		u64 size;
-		std::span<const u8> data;
-	};
-
-	std::vector<layout_section> layout;
-	layout.reserve(sections.size());
-
 	u64 payload_size = 0;
-	for(const auto& input : sections)
+	for(usize i = 0; i < sections.len; i++)
 	{
-		if(input.data.empty())
+		const auto& input = sections[i];
+		if(input.data.len == 0)
 		{
 			set_error(error, "resource section is empty");
 			return false;
 		}
 
-		for(const auto& existing : layout)
+		for(usize j = 0; j < i; j++)
 		{
-			if(existing.kind == input.kind)
+			if(sections[j].kind == input.kind)
 			{
 				set_error(error, "duplicate resource section kind");
 				return false;
@@ -85,19 +71,25 @@ bool write_resource(
 		}
 
 		payload_size = align_up(payload_size, resource_section_alignment);
-		layout.push_back({input.kind, input.flags, payload_size, input.data.size(), input.data});
-		if(input.data.size() > UINT64_MAX - payload_size)
+		if(input.data.len > UINT64_MAX - payload_size)
 		{
 			set_error(error, "resource payload size overflow");
 			return false;
 		}
-		payload_size += input.data.size();
+		payload_size += input.data.len;
 	}
 
-	const u64 table_size = layout.size() * sizeof(resource_section);
+	const u64 table_size = sections.len * sizeof(resource_section);
 	const u64 header_size = align_up(sizeof(resource_header) + table_size, resource_section_alignment);
 
 	if(header_size > UINT64_MAX - payload_size)
+	{
+		set_error(error, "resource size overflow");
+		return false;
+	}
+
+	const u64 total_size = header_size + payload_size;
+	if(total_size > USIZE_MAX)
 	{
 		set_error(error, "resource size overflow");
 		return false;
@@ -110,58 +102,54 @@ bool write_resource(
 	header.schema_version = schema_version;
 	header.flags = 0;
 	header.header_size = static_cast<u32>(header_size);
-	header.section_count = static_cast<u32>(layout.size());
+	header.section_count = static_cast<u32>(sections.len);
 	header.checksum = 0;
 	header.payload_size = payload_size;
 
-	out.assign(static_cast<size_t>(header_size + payload_size), 0u);
-	std::memcpy(out.data(), &header, sizeof(header));
+	u8* buffer = arena_push<u8>(arena, static_cast<usize>(total_size));
+	memcpy(buffer, &header, sizeof(header));
 
-	std::vector<resource_section> table;
-	table.reserve(layout.size());
-	for(const auto& input : layout)
+	u64 payload_offset = 0;
+	for(usize i = 0; i < sections.len; i++)
 	{
-		resource_section section
-		{
-			.kind = input.kind,
-			.flags = input.flags,
-			.offset = input.offset,
-			.size = input.size
-		};
-		table.push_back(section);
-	}
+		const auto& input = sections[i];
+		payload_offset = align_up(payload_offset, resource_section_alignment);
 
-	for(size_t i = 0; i < table.size(); i++)
-	{
-		std::memcpy(
-			out.data() + sizeof(resource_header) + i * sizeof(resource_section),
-			&table[i],
-			sizeof(resource_section));
+		resource_section section{};
+		section.kind = input.kind;
+		section.flags = input.flags;
+		section.offset = payload_offset;
+		section.size = input.data.len;
+		memcpy(buffer + sizeof(resource_header) + i * sizeof(resource_section), &section, sizeof(section));
+
+		memcpy(buffer + static_cast<usize>(header_size + payload_offset), input.data.data, input.data.len);
+		payload_offset += input.data.len;
 	}
 
 	const u32 checksum = checksum_step(
-		checksum_step(0x811c9dc5u, out.data(), sizeof(resource_header)),
-		out.data() + sizeof(resource_header),
-		table.size() * sizeof(resource_section));
-	std::memcpy(reinterpret_cast<u8*>(out.data()) + offsetof(resource_header, checksum), &checksum, sizeof(checksum));
+		checksum_step(0x811c9dc5u, buffer, sizeof(resource_header)),
+		buffer + sizeof(resource_header),
+		static_cast<usize>(table_size));
+	memcpy(buffer + offsetof(resource_header, checksum), &checksum, sizeof(checksum));
 
-	const size_t payload_base = static_cast<size_t>(header_size);
-	for(const auto& input : layout)
-		std::memcpy(out.data() + payload_base + input.offset, input.data.data(), input.data.size());
+	if(out)
+		*out = {buffer, static_cast<usize>(total_size)};
 
 	return true;
 }
 
-bool validate_resource(std::span<const u8> file, resource_view& out_view, const char** error)
+bool validate_resource(Slice<const u8> file, resource_view& out_view, Arena* arena, String* error)
 {
-	if(file.size() < sizeof(resource_header))
+	(void)arena;
+
+	if(file.len < sizeof(resource_header))
 	{
 		set_error(error, "file is smaller than resource header");
 		return false;
 	}
 
 	resource_header header{};
-	std::memcpy(&header, file.data(), sizeof(header));
+	memcpy(&header, file.data, sizeof(header));
 
 	if(header.magic != resource_magic)
 	{
@@ -181,7 +169,7 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 		return false;
 	}
 
-	if(header.header_size < sizeof(resource_header) || header.header_size > file.size())
+	if(header.header_size < sizeof(resource_header) || header.header_size > file.len)
 	{
 		set_error(error, "invalid resource header size");
 		return false;
@@ -200,7 +188,7 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 		return false;
 	}
 
-	if(header.payload_size != file.size() - header.header_size)
+	if(header.payload_size != file.len - header.header_size)
 	{
 		set_error(error, "resource payload size does not match file size");
 		return false;
@@ -209,7 +197,7 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 	resource_header checksum_header = header;
 	checksum_header.checksum = 0;
 	u32 checksum = checksum_step(0x811c9dc5u, reinterpret_cast<const u8*>(&checksum_header), sizeof(checksum_header));
-	checksum = checksum_step(checksum, file.data() + sizeof(resource_header), static_cast<size_t>(section_table_size));
+	checksum = checksum_step(checksum, file.data + sizeof(resource_header), static_cast<usize>(section_table_size));
 	if(checksum != header.checksum)
 	{
 		set_error(error, "resource header checksum mismatch");
@@ -220,7 +208,7 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 	for(u32 i = 0; i < header.section_count; i++)
 	{
 		resource_section section{};
-		std::memcpy(&section, file.data() + sizeof(resource_header) + static_cast<size_t>(i) * sizeof(resource_section), sizeof(section));
+		memcpy(&section, file.data + sizeof(resource_header) + static_cast<usize>(i) * sizeof(resource_section), sizeof(section));
 
 		if(section.size == 0)
 		{
@@ -249,7 +237,7 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 		for(u32 j = 0; j < i; j++)
 		{
 			resource_section other{};
-			std::memcpy(&other, file.data() + sizeof(resource_header) + static_cast<size_t>(j) * sizeof(resource_section), sizeof(other));
+			memcpy(&other, file.data + sizeof(resource_header) + static_cast<usize>(j) * sizeof(resource_section), sizeof(other));
 			if(other.kind == section.kind)
 			{
 				set_error(error, "duplicate resource section kind");
@@ -261,9 +249,9 @@ bool validate_resource(std::span<const u8> file, resource_view& out_view, const 
 	}
 
 	out_view.header = header;
-	out_view.sections_data = file.data() + sizeof(resource_header);
+	out_view.sections_data = file.data + sizeof(resource_header);
 	out_view.section_count = header.section_count;
-	out_view.payload = file.data() + header.header_size;
+	out_view.payload = file.data + header.header_size;
 	out_view.payload_size = header.payload_size;
 	return true;
 }
@@ -295,9 +283,11 @@ u64 texture_format_size(texture_format format, u32 width, u32 height, u32 depth)
 	default:										return 0u;
 	}
 
-	const u64 w = std::max<u64>((width + block_dim - 1u) / block_dim, 1u);
-	const u64 h = std::max<u64>((height + block_dim - 1u) / block_dim, 1u);
-	const u64 d = std::max<u64>(depth, 1u);
+	const u64 w_raw = (width + block_dim - 1u) / block_dim;
+	const u64 h_raw = (height + block_dim - 1u) / block_dim;
+	const u64 w = w_raw > 1u ? w_raw : 1u;
+	const u64 h = h_raw > 1u ? h_raw : 1u;
+	const u64 d = depth > 1u ? depth : 1u;
 
 	if(w > UINT64_MAX / h)
 		return 0u;

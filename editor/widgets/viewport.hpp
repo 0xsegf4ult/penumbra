@@ -1,8 +1,8 @@
 #pragma once
 
 #include <widgets/widget.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/renderer.hpp>
+#include <penumbra/gpu.h>
+#include <penumbra/renderer.h>
 #include <penumbra/base.h>
 #include <penumbra/transform.h>
 
@@ -19,27 +19,9 @@ enum class ViewportTool
 	Fly
 };
 
-class Viewport : public Widget
+struct Viewport
 {
-public:
-	Viewport(GPUTextureDescriptor* rt, WorldState* ws);
-	~Viewport() override;
-
-	void update_render_target(GPUTextureDescriptor* rt);
-	void update_camera(const Mat4f& v, const Mat4f& p);
-	void configure() override;
-
-	void set_tool(ViewportTool tool);
-	ViewportTool get_tool() const
-	{
-		return tool;
-	}
-
-	void on_draw() override;
-private:
-	void transform_gizmo(f32 root_x, f32 root_y);
-	void object_picking(GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index);
-
+	Widget widget;
 	GPUTextureDescriptor* render_target{nullptr};
 	WorldState* world{nullptr};
 
@@ -51,6 +33,24 @@ private:
 	Vec2u picking_pos{0u, 0u};
 
 	ViewportTool tool{ViewportTool::Translate};
+
+	Viewport(GPUTextureDescriptor* rt, WorldState* ws);
+	~Viewport();
+
+	void update_render_target(GPUTextureDescriptor* rt);
+	void update_camera(const Mat4f& v, const Mat4f& p);
+	void configure();
+
+	void set_tool(ViewportTool tool);
+	ViewportTool get_tool() const
+	{
+		return tool;
+	}
+
+	void on_draw();
+private:
+	void transform_gizmo(f32 root_x, f32 root_y);
+	void object_picking(GPUCommandBuffer cmd, visbuffer_data vb_data, u32 frame_index);
 };
 
 }

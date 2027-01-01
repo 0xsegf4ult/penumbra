@@ -1,6 +1,7 @@
 #pragma once
 
-#include <penumbra/gpu.hpp>
+#include <penumbra/base.h>
+#include <penumbra/gpu.h>
 #include <volk.h>
 
 namespace penumbra
@@ -8,8 +9,7 @@ namespace penumbra
 
 constexpr VkBufferUsageFlags2 decode_buffer_usage(GPUBufferUsage usage)
 {
-	switch(usage)
-	{
+	switch(usage) {
 	case GPU_BUFFER_STORAGE:
 		return VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	case GPU_BUFFER_UNIFORM:
@@ -22,15 +22,15 @@ constexpr VkBufferUsageFlags2 decode_buffer_usage(GPUBufferUsage usage)
 		return VK_BUFFER_USAGE_2_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT;
 	case GPU_BUFFER_INDEX:
 		return VK_BUFFER_USAGE_2_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT;
-	default:
-		std::unreachable();
+	case GPU_BUFFER_INVALID: break;
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkMemoryPropertyFlags decode_memory_heap(GPUMemoryHeap heap)
 {
-	switch(heap)
-	{
+	switch(heap) {
 	case GPU_MEMORY_HOST:
 		return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	case GPU_MEMORY_PRIVATE:
@@ -39,15 +39,14 @@ constexpr VkMemoryPropertyFlags decode_memory_heap(GPUMemoryHeap heap)
 		return VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	case GPU_MEMORY_READBACK:
 		return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkImageType image_type_to_vk(GPUTextureType type)
 {
-	switch(type)
-	{
+	switch(type) {
 	case GPU_TEXTURE_1D:
 		return VK_IMAGE_TYPE_1D;
 	case GPU_TEXTURE_2D:
@@ -56,15 +55,14 @@ constexpr VkImageType image_type_to_vk(GPUTextureType type)
 		return VK_IMAGE_TYPE_2D;
 	case GPU_TEXTURE_3D:
 		return VK_IMAGE_TYPE_3D;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkImageViewType image_view_type_to_vk(GPUTextureType type)
 {
-	switch(type)
-	{
+	switch(type) {
 	case GPU_TEXTURE_1D:
 		return VK_IMAGE_VIEW_TYPE_1D;
 	case GPU_TEXTURE_2D:
@@ -75,15 +73,14 @@ constexpr VkImageViewType image_view_type_to_vk(GPUTextureType type)
 		return VK_IMAGE_VIEW_TYPE_CUBE;
 	case GPU_TEXTURE_2D_ARRAY:
 		return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkFormat format_to_vk(GPUFormat fmt)
 {
-	switch(fmt)
-	{
+	switch(fmt) {
 	case GPU_FORMAT_UNDEFINED:
 		return VK_FORMAT_UNDEFINED;
 	case GPU_FORMAT_R8_UNORM:
@@ -120,15 +117,14 @@ constexpr VkFormat format_to_vk(GPUFormat fmt)
 		return VK_FORMAT_BC7_UNORM_BLOCK;
 	case GPU_FORMAT_BC7_SRGB:
 		return VK_FORMAT_BC7_SRGB_BLOCK;
-	default:
-		std::unreachable();
 	}
+	
+	penumbra_unreachable();
 }
 
 constexpr VkImageAspectFlagBits format_to_vk_aspect(GPUFormat fmt)
 {
-	switch(fmt)
-	{
+	switch(fmt) {
 	case GPU_FORMAT_D16_UNORM:
 	case GPU_FORMAT_D32_SFLOAT:
 		return VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -139,8 +135,7 @@ constexpr VkImageAspectFlagBits format_to_vk_aspect(GPUFormat fmt)
 
 constexpr VkSampleCountFlagBits sample_count_to_vk(u32 sample_count)
 {
-	switch(sample_count)
-	{
+	switch(sample_count) {
 	case 1:
 		return VK_SAMPLE_COUNT_1_BIT;
 	case 2:
@@ -149,9 +144,9 @@ constexpr VkSampleCountFlagBits sample_count_to_vk(u32 sample_count)
 		return VK_SAMPLE_COUNT_4_BIT;
 	case 8:
 		return VK_SAMPLE_COUNT_8_BIT;
-	default:
-		std::unreachable();
 	}
+	
+	penumbra_unreachable();
 }
 
 constexpr VkImageUsageFlags image_usage_to_vk(GPUTextureUsage usage)
@@ -174,34 +169,31 @@ constexpr VkImageUsageFlags image_usage_to_vk(GPUTextureUsage usage)
 
 constexpr VkFilter filter_to_vk(GPUFilter filter)
 {
-	switch(filter)
-	{
+	switch(filter) {
 	case GPU_FILTER_NEAREST:
 		return VK_FILTER_NEAREST;
 	case GPU_FILTER_LINEAR:
 		return VK_FILTER_LINEAR;
-	default:
-		std::unreachable();
 	}
+	
+	penumbra_unreachable();
 }
 
 constexpr VkSamplerMipmapMode filter_to_mipmap_vk(GPUFilter filter)
 {
-	switch(filter)
-	{
+	switch(filter) {
 	case GPU_FILTER_NEAREST:
 		return VK_SAMPLER_MIPMAP_MODE_NEAREST;
 	case GPU_FILTER_LINEAR:
 		return VK_SAMPLER_MIPMAP_MODE_LINEAR;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkSamplerAddressMode address_mode_to_vk(GPUAddressMode mode)
 {
-	switch(mode)
-	{
+	switch(mode) {
 	case GPU_ADDRESS_MODE_REPEAT:
 		return VK_SAMPLER_ADDRESS_MODE_REPEAT;
 	case GPU_ADDRESS_MODE_MIRRORED_REPEAT:
@@ -210,9 +202,9 @@ constexpr VkSamplerAddressMode address_mode_to_vk(GPUAddressMode mode)
 		return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	case GPU_ADDRESS_MODE_CLAMP_TO_BORDER:
 		return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkPipelineStageFlags2 gpu_stage_to_vk(GPUStage stage)
@@ -261,8 +253,7 @@ constexpr VkShaderStageFlags shader_stage_to_vk_flags(GPUStage stage)
 
 constexpr VkShaderStageFlagBits shader_stage_to_vk(GPUStage stage)
 {
-	switch(stage)
-	{
+	switch(stage) {
 	case GPU_STAGE_VERTEX_SHADER:
 		return VK_SHADER_STAGE_VERTEX_BIT;
 	case GPU_STAGE_FRAGMENT_SHADER:
@@ -271,15 +262,21 @@ constexpr VkShaderStageFlagBits shader_stage_to_vk(GPUStage stage)
 		return VK_SHADER_STAGE_MESH_BIT_EXT;
 	case GPU_STAGE_COMPUTE:
 		return VK_SHADER_STAGE_COMPUTE_BIT;
-	default:
-		std::unreachable();
+	case GPU_STAGE_NONE: break;
+	case GPU_STAGE_COMMAND_PROCESSOR: break;
+	case GPU_STAGE_RASTER_DEPTH_OUTPUT: break;
+	case GPU_STAGE_RASTER_COLOR_OUTPUT: break;
+	case GPU_STAGE_TRANSFER: break;
+	case GPU_STAGE_HOST: break;
+	case GPU_STAGE_ALL: break;
 	}
+	
+	penumbra_unreachable();
 }
 
 constexpr VkPrimitiveTopology raster_topology_to_vk(GPUTopology topo)
 {
-	switch(topo)
-	{
+	switch(topo) {
 	case GPU_TOPOLOGY_TRIANGLE_LIST:
 		return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 	case GPU_TOPOLOGY_TRIANGLE_STRIP:
@@ -288,30 +285,28 @@ constexpr VkPrimitiveTopology raster_topology_to_vk(GPUTopology topo)
 		return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
 	case GPU_TOPOLOGY_POINT_LIST:
 		return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-	default:
-		std::unreachable();
 	}
+	
+	penumbra_unreachable();
 }
 
 constexpr VkPolygonMode raster_polymode_to_vk(GPUPolyMode mode)
 {
-	switch(mode)
-	{
+	switch(mode) {
 	case GPU_POLYMODE_FILL:
 		return VK_POLYGON_MODE_FILL;
 	case GPU_POLYMODE_LINE:
 		return VK_POLYGON_MODE_LINE;
 	case GPU_POLYMODE_POINT:
 		return VK_POLYGON_MODE_POINT;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkCullModeFlags raster_cullmode_to_vk(GPUCullMode mode)
 {
-	switch(mode)
-	{
+	switch(mode) {
 	case GPU_CULLMODE_NONE:
 		return VK_CULL_MODE_NONE;
 	case GPU_CULLMODE_CCW:
@@ -320,15 +315,14 @@ constexpr VkCullModeFlags raster_cullmode_to_vk(GPUCullMode mode)
 		return VK_CULL_MODE_BACK_BIT;
 	case GPU_CULLMODE_ALL:
 		return VK_CULL_MODE_FRONT_AND_BACK;
-	default:
-		std::unreachable();
 	}
+
+	penumbra_unreachable();
 }
 
 constexpr VkBlendFactor blend_factor_to_vk(GPUBlendFactor factor)
 {
-	switch(factor)
-	{
+	switch(factor) {
 	case GPU_BLEND_FACTOR_ZERO:
 		return VK_BLEND_FACTOR_ZERO;
 	case GPU_BLEND_FACTOR_ONE:
@@ -349,15 +343,14 @@ constexpr VkBlendFactor blend_factor_to_vk(GPUBlendFactor factor)
 		return VK_BLEND_FACTOR_DST_ALPHA;
 	case GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
 		return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkBlendOp blend_op_to_vk(GPUBlendOP op)
 {
-	switch(op)
-	{
+	switch(op) {
 	case GPU_BLEND_OP_ADD:
 		return VK_BLEND_OP_ADD;
 	case GPU_BLEND_OP_SUBTRACT:
@@ -368,27 +361,26 @@ constexpr VkBlendOp blend_op_to_vk(GPUBlendOP op)
 		return VK_BLEND_OP_MIN;
 	case GPU_BLEND_OP_MAX:
 		return VK_BLEND_OP_MAX;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkImageLayout texlayout_to_vk(GPUTextureLayout layout)
 {
-	switch(layout)
-	{
+	switch(layout) {
 	case GPU_TEXTURE_LAYOUT_UNDEFINED:
 		return VK_IMAGE_LAYOUT_UNDEFINED;
 	case GPU_TEXTURE_LAYOUT_GENERAL:
 		return VK_IMAGE_LAYOUT_GENERAL;
 	case GPU_TEXTURE_LAYOUT_PRESENT:
 		return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
-constexpr VkCompareOp compare_op_to_vk(GPUCompareOp op)
+constexpr VkCompareOp compare_op_to_vk(GPUCompareOP op)
 {
 	switch(op)
 	{
@@ -409,68 +401,64 @@ constexpr VkCompareOp compare_op_to_vk(GPUCompareOp op)
 	case GPU_COMPARE_OP_ALWAYS:
 	case GPU_COMPARE_OP_NONE:
 		return VK_COMPARE_OP_ALWAYS;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 
 constexpr VkAttachmentLoadOp load_op_to_vk(GPULoadOP op)
 {
-	switch(op)
-	{
+	switch(op) {
 	case GPU_LOAD_OP_LOAD:
 		return VK_ATTACHMENT_LOAD_OP_LOAD;
 	case GPU_LOAD_OP_CLEAR:
 		return VK_ATTACHMENT_LOAD_OP_CLEAR;
 	case GPU_LOAD_OP_DONTCARE:
 		return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkAttachmentStoreOp store_op_to_vk(GPUStoreOP op)
 {
-	switch(op)
-	{
+	switch(op) {
 	case GPU_STORE_OP_STORE:
 		return VK_ATTACHMENT_STORE_OP_STORE;
 	case GPU_STORE_OP_DONTCARE:
 		return VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkIndexType index_type_to_vk(GPUIndexType type)
 {
-	switch(type)
-	{
+	switch(type) {
 	case GPU_INDEX_TYPE_U16:
 		return VK_INDEX_TYPE_UINT16;
 	case GPU_INDEX_TYPE_U32:
 		return VK_INDEX_TYPE_UINT32;
 	case GPU_INDEX_TYPE_U8:
 		return VK_INDEX_TYPE_UINT8;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 constexpr VkPresentModeKHR present_mode_to_vk(GPUPresentMode mode)
 {
-	switch(mode)
-	{
+	switch(mode) {
 	case GPU_PRESENT_MODE_FIFO:
 		return VK_PRESENT_MODE_FIFO_KHR;
 	case GPU_PRESENT_MODE_FIFO_RELAXED:
 		return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
 	case GPU_PRESENT_MODE_IMMEDIATE:
 		return VK_PRESENT_MODE_IMMEDIATE_KHR;
-	default:
-		std::unreachable();
 	}
+		
+	penumbra_unreachable();
 }
 
 }

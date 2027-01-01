@@ -3,10 +3,6 @@
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
-#include <span>
-#include <string>
-#include <vector>
-
 namespace penumbra::asset_baker
 {
 
@@ -29,13 +25,17 @@ enum class geometry_topology : u32
 
 struct geometry_input
 {
-	std::span<const geometry_vertex> vertices;
-	std::span<const u32> indices{};
+	Slice<const geometry_vertex> vertices;
+	Slice<const u32> indices{};
 	geometry_topology topology{geometry_topology::triangles};
 };
 
 // Builds a meshletized, LOD-chained geometry resource from triangle vertex/index data.
 // When `indices` is empty, sequential indices 0..vertex_count-1 are used.
-bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, std::string& error);
+bool build_geometry_resource(
+	Arena* arena,
+	const geometry_input& input,
+	Slice<u8>* out,
+	String* error = nullptr);
 
 }

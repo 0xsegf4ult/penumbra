@@ -1,38 +1,38 @@
-#include <renderer/transparent.hpp>
-#include <renderer/resource.hpp>
-#include <renderer/visbuffer.hpp>
-#include <renderer/world.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/shader.hpp>
+#include <renderer/transparent.h>
+#include <renderer/resource.h>
+#include <renderer/visbuffer.h>
+#include <renderer/world.h>
+#include <penumbra/gpu.h>
+#include <penumbra/renderer.h>
 #include <penumbra/base.h>
 
-namespace penumbra
-{
+namespace penumbra {
 
 static GPUPipeline transparent_pbr_pso;
 static GPUDepthStencilDesc reverse_z_transparent;
 
 void renderer_transparent_init()
 {
-	GPUBlendDesc alpha_blend_state
-	{
+	GPUBlendDesc alpha_blend_state {
 		.src_color_factor = GPU_BLEND_FACTOR_ONE,
 		.dst_color_factor = GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, 
 		.src_alpha_factor = GPU_BLEND_FACTOR_ONE,
 		.dst_alpha_factor = GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
 	};	
 
-	transparent_pbr_pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/transparent_PBR"),
-	{
-		.color_targets = {GPU_FORMAT_B10GR11_UFLOAT},
+	auto scratch = scratch_get();
+
+	GPUFormat color_targets[] = {GPU_FORMAT_B10GR11_UFLOAT};
+	transparent_pbr_pso = gpu_create_graphics_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/transparent_PBR"), {
+		.color_targets = Slice<const GPUFormat>{color_targets},
 		.depth_format = GPU_FORMAT_D32_SFLOAT,
 		.blendstate = &alpha_blend_state
 	});
 	gpu_set_pipeline_debug_name(transparent_pbr_pso, "transparent_PBR");
 
-	reverse_z_transparent = GPUDepthStencilDesc
-	{
+	scratch_end(scratch);
+
+	reverse_z_transparent = GPUDepthStencilDesc {
 		.depth_mode = GPU_DEPTH_READ,
 		.depth_test = GPU_COMPARE_OP_GREATER
 	};	
@@ -45,8 +45,7 @@ void renderer_transparent_cleanup()
 
 void renderer_transparent_draw(visibility_buffer& visbuffer, GPUCommandBuffer cmd)
 {
-	struct TransparentPSOData
-	{
+	struct TransparentPSOData {
 		GPUDevicePointer objects;
 		GPUDevicePointer instances;
 		GPUDevicePointer materials;

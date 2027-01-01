@@ -9,9 +9,9 @@
 #include <penumbra/transform.h>
 #include <penumbra/anim.hpp>
 #include <penumbra/ecs.hpp>
-#include <penumbra/physics.hpp>
-#include <penumbra/renderer_material.hpp>
-#include <penumbra/ui.hpp>
+#include <penumbra/physics.h>
+#include <penumbra/renderer_material.h>
+#include <penumbra/ui.h>
 #include <penumbra/base.h>
 
 namespace penumbra
@@ -195,12 +195,27 @@ static void inspect_material(const ResourceID& rid)
 	}
 }
 
-static void inspect_animation(animation_component& anim)
+static void inspect_animation(Arena* arena, animation_component& anim)
 {
 	if(ImGui::CollapsingHeader("Animation"))
 	{
-		std::string anim_name{"none"};
-		ImGui::InputText("Animation##name", &anim_name);
+		char anim_name[256];
+		anim_name[0] = '\0';
+
+		if(resource_id_handle(anim.animation))
+		{
+			auto* res = (animation_resource*)resource_manager_get(anim.animation, RESOURCE_TYPE_ANIMATION);
+			const usize copy_len = res->name.len < sizeof(anim_name) - 1 ? res->name.len : sizeof(anim_name) - 1;
+			if(copy_len)
+				memcpy(anim_name, res->name.data, copy_len);
+			anim_name[copy_len] = '\0';
+		}
+		else
+		{
+			memcpy(anim_name, "none", 5);
+		}
+
+		ImGui::InputText("Animation##name", anim_name, sizeof(anim_name));
 		if(ImGui::BeginDragDropTarget())
 		{
 			if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("resource_payload"))
@@ -216,13 +231,12 @@ static void inspect_animation(animation_component& anim)
 		
 		if(ImGui::IsItemDeactivatedAfterEdit())
 		{
-			anim.animation = resource_manager_load(vfs_path{"anim"} / anim_name);
+			anim.animation = resource_manager_load(str_pushf(arena, "anim/%s", anim_name));
 		}
 		
 		if(resource_id_handle(anim.animation))
 		{
 			auto* res = (animation_resource*)resource_manager_get(anim.animation, RESOURCE_TYPE_ANIMATION);
-			anim_name = res->name;
 			ImGui::SliderFloat("Time", &anim.cur_time, res->start_time, res->end_time, "%.3fs");
 		
 			if(ImGui::Button(anim.running ? "Stop" : "Start"))
@@ -276,7 +290,16 @@ static void inspect_box_collider(box_collider_component& bcol)
 	}
 }	
 
-Inspector::Inspector(WorldState* ws) : Widget("Inspector"), world{ws} {}
+static void inspector_on_draw(Widget* widget, void* userdata)
+{
+	(void)widget;
+	static_cast<Inspector*>(userdata)->on_draw();
+}
+
+Inspector::Inspector(WorldState* ws) : world{ws}
+{
+	widget_init(widget, "Inspector", 0, nullptr, inspector_on_draw, this);
+}
 
 void Inspector::on_draw()
 {
@@ -290,7 +313,14 @@ void Inspector::on_draw()
 	auto& name = graph.get<entity_name>(world->selected_entity);
 	ImGuiInputTextFlags tflags = ImGuiInputTextFlags_EnterReturnsTrue;
 
-	ImGui::InputText("##ent_name", &name, tflags);
+	char name_buf[256];
+	const usize name_len = name.len < sizeof(name_buf) - 1 ? name.len : sizeof(name_buf) - 1;
+	if(name_len)
+		memcpy(name_buf, name.data, name_len);
+	name_buf[name_len] = '\0';
+
+	if(ImGui::InputText("##ent_name", name_buf, sizeof(name_buf), tflags))
+		name = str_push_copy(world->arena, str_from_cstr(name_buf));
 	ImGui::SameLine();
 	
 	auto& transform = graph.get<Transform>(world->selected_entity);
@@ -416,7 +446,7 @@ void Inspector::on_draw()
 	}
 
 	if(anim)
-		inspect_animation(*anim);
+		inspect_animation(world->arena, *anim);
 	
 	if(rb)
 		inspect_rigidbody(*rb);

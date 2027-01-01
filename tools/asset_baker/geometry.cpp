@@ -1,30 +1,25 @@
 #include <penumbra/asset_baker/geometry.hpp>
 
-#include <penumbra/format/geometry.hpp>
-#include <penumbra/renderer_geometry.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/resource_format.hpp>
+#include <penumbra/format/geometry.h>
+#include <penumbra/renderer_geometry.h>
+#include <penumbra/resource.h>
+#include <penumbra/resource_format.h>
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
 #include <meshoptimizer.h>
-
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <cmath>
-#include <cstring>
-#include <numeric>
-#include <string>
-#include <vector>
-
-using std::memcpy;
 
 namespace penumbra::asset_baker
 {
 
 namespace
 {
+
+void set_error(String* error, const char* message)
+{
+	if(error)
+		*error = str_from_cstr(message);
+}
 
 struct geometry_full_lod
 {
@@ -41,21 +36,28 @@ const f32 sign_not_zero(f32 v)
 	return (v >= 0.0f) ? 1.0f : -1.0f;
 }
 
+u32 f32_to_bits(f32 v)
+{
+	u32 bits = 0;
+	memcpy(&bits, &v, sizeof(bits));
+	return bits;
+}
+
 u32 vec3f_to_oct_snorm(Vec3f input)
 {
 	u16 projected[2];
 
-	const f32 invl1norm = (1.0f) / (std::abs(input.x) + std::abs(input.y) + std::abs(input.z));
+	const f32 invl1norm = (1.0f) / (f32_abs(input.x) + f32_abs(input.y) + f32_abs(input.z));
 
 	auto pack_snorm16 = [](f32 f) -> u16
 	{
-		return static_cast<u16>(std::round(std::clamp(f, -1.0f, 1.0f) * 32767.0f));
+		return static_cast<u16>(roundf(f32_clamp(f, -1.0f, 1.0f) * 32767.0f));
 	};
 
 	if(input.z < 0.0f)
 	{
-		projected[0] = pack_snorm16((1.0f - std::abs(input.y * invl1norm)) * sign_not_zero(input.x));
-		projected[1] = pack_snorm16((1.0f - std::abs(input.x * invl1norm)) * sign_not_zero(input.y));
+		projected[0] = pack_snorm16((1.0f - f32_abs(input.y * invl1norm)) * sign_not_zero(input.x));
+		projected[1] = pack_snorm16((1.0f - f32_abs(input.x * invl1norm)) * sign_not_zero(input.y));
 	}
 	else
 	{
@@ -69,8 +71,8 @@ u32 vec3f_to_oct_snorm(Vec3f input)
 
 float encode_diamond(Vec2f p)
 {
-	const f32 sum = std::abs(p.x) + std::abs(p.y);
-	if(!std::isfinite(sum) || sum <= 1e-12f)
+	const f32 sum = f32_abs(p.x) + f32_abs(p.y);
+	if(!isfinite(sum) || sum <= 1e-12f)
 		return 0.5f;
 
 	const f32 x = p.x / sum;
@@ -87,7 +89,7 @@ float encode_diamond(Vec2f p)
 u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 {
 	Vec3f t1;
-	if(std::abs(normal.y) > std::abs(normal.z))
+	if(f32_abs(normal.y) > f32_abs(normal.z))
 		t1 = Vec3f{normal.y, -normal.x, 0.0f};
 	else
 		t1 = Vec3f{normal.z, 0.0f, -normal.x};
@@ -98,7 +100,7 @@ u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 	const Vec2f packed_tangent = Vec2f{vec3f_dot(tangent, nt1), vec3f_dot(tangent, t2)};
 	const f32 diamond = encode_diamond(packed_tangent);
 
-	u32 fbits = std::bit_cast<u32>(diamond);
+	u32 fbits = f32_to_bits(diamond);
 	if(flip)
 		fbits |= 1u;
 	else
@@ -109,19 +111,22 @@ u32 encode_tangent(Vec3f normal, Vec3f tangent, bool flip)
 
 bool tangent_is_valid(const Vec4f& tan)
 {
-	if(!std::isfinite(tan.x) || !std::isfinite(tan.y) || !std::isfinite(tan.z) || !std::isfinite(tan.w))
+	if(!isfinite(tan.x) || !isfinite(tan.y) || !isfinite(tan.z) || !isfinite(tan.w))
 		return false;
 
 	return vec3f_dot(tan.xyz, tan.xyz) > 1e-12f;
 }
 
-void generate_missing_tangents(std::vector<geometry_vertex>& vertices, std::span<const u32> indices)
+void generate_missing_tangents(
+	Arena* arena,
+	geometry_vertex* vertices,
+	usize vertex_count,
+	Slice<const u32> indices)
 {
-	const usize vertex_count = vertices.size();
-	std::vector<Vec3f> tangent_sum(vertex_count, Vec3f{0.0f, 0.0f, 0.0f});
-	std::vector<Vec3f> bitangent_sum(vertex_count, Vec3f{0.0f, 0.0f, 0.0f});
+	Vec3f* tangent_sum = arena_push<Vec3f>(arena, vertex_count);
+	Vec3f* bitangent_sum = arena_push<Vec3f>(arena, vertex_count);
 
-	for(usize i = 0; i + 2 < indices.size(); i += 3)
+	for(usize i = 0; i + 2 < indices.len; i += 3)
 	{
 		const u32 i0 = indices[i];
 		const u32 i1 = indices[i + 1];
@@ -136,7 +141,7 @@ void generate_missing_tangents(std::vector<geometry_vertex>& vertices, std::span
 		const Vec2f duv2{v2.uv.x - v0.uv.x, v2.uv.y - v0.uv.y};
 
 		const f32 det = duv1.x * duv2.y - duv2.x * duv1.y;
-		if(std::abs(det) <= 1e-12f)
+		if(f32_abs(det) <= 1e-12f)
 			continue;
 
 		const f32 inv_det = 1.0f / det;
@@ -165,11 +170,11 @@ void generate_missing_tangents(std::vector<geometry_vertex>& vertices, std::span
 		const f32 t_len_sq = vec3f_dot(t, t);
 		if(t_len_sq > 1e-12f)
 		{
-			t = t / std::sqrt(t_len_sq);
+			t = t / sqrtf(t_len_sq);
 		}
 		else
 		{
-			if(std::abs(n.y) > std::abs(n.z))
+			if(f32_abs(n.y) > f32_abs(n.z))
 				t = Vec3f{n.y, -n.x, 0.0f};
 			else
 				t = Vec3f{n.z, 0.0f, -n.x};
@@ -182,117 +187,175 @@ void generate_missing_tangents(std::vector<geometry_vertex>& vertices, std::span
 	}
 }
 
-std::vector<geometry_vertex> geometry_prepare(std::vector<geometry_vertex>& vertices, std::vector<u32>& indices)
+void geometry_prepare(
+	Arena* arena,
+	geometry_vertex* vertices,
+	usize vertex_count,
+	u32* indices,
+	usize index_count,
+	geometry_vertex** out_vertices,
+	usize* out_vertex_count)
 {
-	std::vector<geometry_vertex> remap_vertices;
-	std::vector<u32> remap_table(indices.size());
-	usize vertex_count = meshopt_generateVertexRemap(remap_table.data(), indices.data(), indices.size(), vertices.data(), vertices.size(), sizeof(geometry_vertex));
+	u32* remap_table = arena_push<u32>(arena, index_count);
+	const usize remap_vertex_count = meshopt_generateVertexRemap(
+		remap_table,
+		indices,
+		index_count,
+		vertices,
+		vertex_count,
+		sizeof(geometry_vertex));
 
-	meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap_table.data());
-	remap_vertices.resize(vertex_count);
-	meshopt_remapVertexBuffer(remap_vertices.data(), vertices.data(), vertices.size(), sizeof(geometry_vertex), remap_table.data());
+	meshopt_remapIndexBuffer(indices, indices, index_count, remap_table);
+	geometry_vertex* remap_vertices = arena_push<geometry_vertex>(arena, remap_vertex_count);
+	meshopt_remapVertexBuffer(remap_vertices, vertices, vertex_count, sizeof(geometry_vertex), remap_table);
 
-	meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), remap_vertices.size());
-	meshopt_optimizeOverdraw(indices.data(), indices.data(), indices.size(), &remap_vertices[0].pos.x, remap_vertices.size(), sizeof(geometry_vertex), 1.01f);
-	meshopt_optimizeVertexFetch(remap_vertices.data(), indices.data(), indices.size(), remap_vertices.data(), remap_vertices.size(), sizeof(geometry_vertex));
+	meshopt_optimizeVertexCache(indices, indices, index_count, remap_vertex_count);
+	meshopt_optimizeOverdraw(indices, indices, index_count, &remap_vertices[0].pos.x, remap_vertex_count, sizeof(geometry_vertex), 1.01f);
+	meshopt_optimizeVertexFetch(remap_vertices, indices, index_count, remap_vertices, remap_vertex_count, sizeof(geometry_vertex));
 
-	return remap_vertices;
+	*out_vertices = remap_vertices;
+	*out_vertex_count = remap_vertex_count;
 }
 
-bool convert_indices(geometry_topology type, std::span<const u32> raw, std::vector<u32>& out, std::string& error)
+bool convert_indices(
+	Arena* arena,
+	geometry_topology type,
+	Slice<const u32> raw,
+	Array<u32>* out,
+	String* error)
 {
+	(void)arena;
+
 	switch(type)
 	{
 	case geometry_topology::triangles:
-		out.assign(raw.begin(), raw.end());
+	{
+		u32* dst = array_push_uninit(out, raw.len);
+		memcpy(dst, raw.data, raw.len * sizeof(u32));
 		return true;
+	}
 	case geometry_topology::triangle_strip:
-		for(usize i = 0; i + 2 < raw.size(); i++)
+		for(usize i = 0; i + 2 < raw.len; i++)
 		{
 			if((i % 2) == 0)
-				out.insert(out.end(), {raw[i], raw[i + 1], raw[i + 2]});
+			{
+				array_push(out, raw[i]);
+				array_push(out, raw[i + 1]);
+				array_push(out, raw[i + 2]);
+			}
 			else
-				out.insert(out.end(), {raw[i + 1], raw[i], raw[i + 2]});
+			{
+				array_push(out, raw[i + 1]);
+				array_push(out, raw[i]);
+				array_push(out, raw[i + 2]);
+			}
 		}
 		return true;
 	case geometry_topology::triangle_fan:
-		for(usize i = 1; i + 1 < raw.size(); i++)
-			out.insert(out.end(), {raw[0], raw[i], raw[i + 1]});
+		for(usize i = 1; i + 1 < raw.len; i++)
+		{
+			array_push(out, raw[0]);
+			array_push(out, raw[i]);
+			array_push(out, raw[i + 1]);
+		}
 		return true;
 	default:
-		error = "unsupported primitive topology (only triangle lists/strips/fans are supported)";
+		set_error(error, "unsupported primitive topology (only triangle lists/strips/fans are supported)");
 		return false;
 	}
 }
 
 template<typename T>
-std::span<const u8> bytes_of(const T* data, usize count)
+Slice<const u8> bytes_of(const T* data, usize count)
 {
 	return {reinterpret_cast<const u8*>(data), count * sizeof(T)};
 }
 
 }
 
-bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, std::string& error)
+bool build_geometry_resource(
+	Arena* arena,
+	const geometry_input& input,
+	Slice<u8>* out,
+	String* error)
 {
-	if(input.vertices.empty())
+	if(input.vertices.len == 0)
 	{
-		error = "primitive has no vertices";
+		set_error(error, "primitive has no vertices");
 		return false;
 	}
 
-	std::vector<geometry_vertex> vertices(input.vertices.begin(), input.vertices.end());
+	const usize vertex_len = input.vertices.len;
+	geometry_vertex* vertices = arena_push<geometry_vertex>(arena, vertex_len);
+	memcpy(vertices, input.vertices.data, vertex_len * sizeof(geometry_vertex));
 
-	std::vector<u32> raw_indices;
-	if(input.indices.empty())
+	Array<u32> raw_indices = array_init<u32>(arena, input.indices.len ? input.indices.len : vertex_len);
+	if(input.indices.len == 0)
 	{
-		raw_indices.resize(vertices.size());
-		std::iota(raw_indices.begin(), raw_indices.end(), 0u);
+		for(usize i = 0; i < vertex_len; i++)
+			array_push(&raw_indices, static_cast<u32>(i));
 	}
 	else
 	{
-		raw_indices.assign(input.indices.begin(), input.indices.end());
+		u32* dst = array_push_uninit(&raw_indices, input.indices.len);
+		memcpy(dst, input.indices.data, input.indices.len * sizeof(u32));
 	}
 
-	for(u32 index : raw_indices)
+	for(usize i = 0; i < raw_indices.len; i++)
 	{
-		if(index >= vertices.size())
+		if(raw_indices[i] >= vertex_len)
 		{
-			error = "primitive index is out of range";
+			set_error(error, "primitive index is out of range");
 			return false;
 		}
 	}
 
-	std::vector<u32> indices;
-	if(!convert_indices(input.topology, raw_indices, indices, error))
+	Array<u32> indices = array_init<u32>(arena, raw_indices.len);
+	if(!convert_indices(arena, input.topology, {raw_indices.data, raw_indices.len}, &indices, error))
 		return false;
 
-	if(indices.empty())
+	if(indices.len == 0)
 	{
-		error = "primitive has no triangles";
+		set_error(error, "primitive has no triangles");
 		return false;
 	}
 
 	bool needs_tangents = false;
-	for(const auto& vertex : vertices)
+	for(usize i = 0; i < vertex_len; i++)
 	{
-		if(!tangent_is_valid(vertex.tan))
+		if(!tangent_is_valid(vertices[i].tan))
 		{
 			needs_tangents = true;
 			break;
 		}
 	}
 	if(needs_tangents)
-		generate_missing_tangents(vertices, indices);
+		generate_missing_tangents(arena, vertices, vertex_len, {indices.data, indices.len});
 
-	auto remap_vertices = geometry_prepare(vertices, indices);
+	geometry_vertex* prepared_vertices = nullptr;
+	usize prepared_vertex_count = 0;
+	geometry_prepare(
+		arena,
+		vertices,
+		vertex_len,
+		indices.data,
+		indices.len,
+		&prepared_vertices,
+		&prepared_vertex_count);
 
-	std::array<geometry_full_lod, geometry_max_lod_count> lods{};
-	lods[0] = {0, static_cast<u32>(remap_vertices.size()), 0u, static_cast<u32>(indices.size())};
+	Array<geometry_vertex> remap_vertices = {
+		arena,
+		prepared_vertices,
+		prepared_vertex_count,
+		prepared_vertex_count
+	};
+
+	geometry_full_lod lods[geometry_max_lod_count]{};
+	lods[0] = {0, static_cast<u32>(remap_vertices.len), 0u, static_cast<u32>(indices.len)};
 	u32 num_lods = 1;
 
-	std::vector<geometry_vertex> tmplod_vtx(lods[0].vertex_count);
-	std::vector<u32> tmplod(lods[0].index_count);
+	geometry_vertex* tmplod_vtx = arena_push<geometry_vertex>(arena, lods[0].vertex_count);
+	u32* tmplod = arena_push<u32>(arena, lods[0].index_count);
 
 	s32 voffset = lods[0].vertex_count;
 	u32 offset = lods[0].index_count;
@@ -301,8 +364,6 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 
 	for(u32 l = 1; l < geometry_max_lod_count; l++)
 	{
-		tmplod_vtx.clear();
-		tmplod.clear();
 		u32 options = 0;
 		const f32 target_error = 1e-2f;
 		usize target_index_count = (usize(f64(lods[l - 1].index_count) * 0.65) / 3) * 3;
@@ -311,13 +372,13 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 
 		f32 lod_error = 0.0f;
 		u32 lod_size = meshopt_simplifyWithAttributes(
-			tmplod.data(),
-			indices.data() + lods[l - 1].index_offset,
+			tmplod,
+			indices.data + lods[l - 1].index_offset,
 			lods[l - 1].index_count,
-			&remap_vertices[lods[l - 1].vertex_offset].pos.x,
+			&remap_vertices.data[lods[l - 1].vertex_offset].pos.x,
 			lods[l - 1].vertex_count,
 			sizeof(geometry_vertex),
-			&remap_vertices[lods[l - 1].vertex_offset].nrm.x,
+			&remap_vertices.data[lods[l - 1].vertex_offset].nrm.x,
 			sizeof(geometry_vertex),
 			vweights,
 			3,
@@ -334,24 +395,27 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 			break;
 
 		u32 vtx_size = meshopt_optimizeVertexFetch(
-			tmplod_vtx.data(),
-			tmplod.data(),
+			tmplod_vtx,
+			tmplod,
 			lod_size,
-			&remap_vertices[lods[l - 1].vertex_offset].pos.x,
+			&remap_vertices.data[lods[l - 1].vertex_offset].pos.x,
 			lods[l - 1].vertex_count,
 			sizeof(geometry_vertex));
 		lods[l] = {voffset, vtx_size, offset, lod_size};
 		voffset += vtx_size;
 		offset += lod_size;
-		remap_vertices.insert(remap_vertices.end(), tmplod_vtx.begin(), tmplod_vtx.begin() + vtx_size);
-		indices.insert(indices.end(), tmplod.begin(), tmplod.begin() + lod_size);
+
+		geometry_vertex* new_vertices = array_push_uninit(&remap_vertices, vtx_size);
+		memcpy(new_vertices, tmplod_vtx, vtx_size * sizeof(geometry_vertex));
+		u32* new_indices = array_push_uninit(&indices, lod_size);
+		memcpy(new_indices, tmplod, lod_size * sizeof(u32));
 		num_lods++;
 	}
 
-	std::array<std::vector<meshopt_Meshlet>, geometry_max_lod_count> lod_clusters;
-	std::array<std::vector<u32>, geometry_max_lod_count> lod_cluster_vertices;
-	std::array<std::vector<u8>, geometry_max_lod_count> lod_cluster_triangles;
-	std::array<u32, geometry_max_lod_count> lod_cluster_counts{};
+	meshopt_Meshlet* lod_clusters[geometry_max_lod_count]{};
+	u32* lod_cluster_vertices[geometry_max_lod_count]{};
+	u8* lod_cluster_triangles[geometry_max_lod_count]{};
+	u32 lod_cluster_counts[geometry_max_lod_count]{};
 
 	const u32 max_vertices = 64u;
 	const u32 max_triangles = 96u;
@@ -359,15 +423,15 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 
 	for(u32 l = 0; l < num_lods; l++)
 	{
-		auto ccount = meshopt_buildMeshletsBound(lods[l].index_count, max_vertices, max_triangles);
-		lod_clusters[l].resize(ccount);
-		lod_cluster_vertices[l].resize(ccount * max_vertices);
-		lod_cluster_triangles[l].resize(ccount * max_triangles * 3);
+		usize ccount = meshopt_buildMeshletsBound(lods[l].index_count, max_vertices, max_triangles);
+		lod_clusters[l] = arena_push<meshopt_Meshlet>(arena, ccount);
+		lod_cluster_vertices[l] = arena_push<u32>(arena, ccount * max_vertices);
+		lod_cluster_triangles[l] = arena_push<u8>(arena, ccount * max_triangles * 3);
 
 		ccount = meshopt_buildMeshlets(
-			lod_clusters[l].data(),
-			lod_cluster_vertices[l].data(),
-			lod_cluster_triangles[l].data(),
+			lod_clusters[l],
+			lod_cluster_vertices[l],
+			lod_cluster_triangles[l],
 			&indices[lods[l].index_offset],
 			lods[l].index_count,
 			&remap_vertices[lods[l].vertex_offset].pos.x,
@@ -377,9 +441,9 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 			max_triangles,
 			cone_weight);
 
-		lod_cluster_counts[l] = ccount;
+		lod_cluster_counts[l] = static_cast<u32>(ccount);
 
-		for(u32 m = 0; m < ccount; m++)
+		for(u32 m = 0; m < lod_cluster_counts[l]; m++)
 		{
 			auto& meshlet = lod_clusters[l][m];
 			meshopt_optimizeMeshlet(
@@ -390,12 +454,13 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 		}
 	}
 
-	std::vector<geom_position_format> vertex_pos;
-	std::vector<geom_uv_format> vertex_uv;
-	std::vector<geom_nor_tan_format> vertex_nor_tan;
-	std::vector<geom_index_format> export_indices;
-	std::vector<geom_cluster_format> cluster;
-	std::vector<geom_lod_format> lod;
+	Array<geom_position_format> vertex_pos = array_init<geom_position_format>(arena, 256);
+	Array<geom_uv_format> vertex_uv = array_init<geom_uv_format>(arena, 256);
+	Array<geom_nor_tan_format> vertex_nor_tan = array_init<geom_nor_tan_format>(arena, 256);
+	Array<geom_index_format> export_indices = array_init<geom_index_format>(arena, 256);
+	Array<geom_cluster_format> cluster = array_init<geom_cluster_format>(arena, 64);
+	geom_lod_format lod[geometry_max_lod_count]{};
+	u32 lod_count = 0;
 
 	u32 exp_vcount = 0;
 	u32 exp_icount = 0;
@@ -413,15 +478,14 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 
 				u32 ntx = vec3f_to_oct_snorm(remap_vertices[vidx].nrm);
 				u32 nty = encode_tangent(remap_vertices[vidx].nrm, remap_vertices[vidx].tan.xyz, flipn);
-				vertex_pos.push_back(remap_vertices[vidx].pos);
-				vertex_uv.push_back(remap_vertices[vidx].uv);
-				vertex_nor_tan.push_back(((u64)nty << 32) | ntx);
+				array_push(&vertex_pos, remap_vertices[vidx].pos);
+				array_push(&vertex_uv, remap_vertices[vidx].uv);
+				array_push(&vertex_nor_tan, ((u64)nty << 32) | ntx);
 			}
 
-			export_indices.insert(
-				export_indices.end(),
-				&lod_cluster_triangles[l][meshlet.triangle_offset],
-				&lod_cluster_triangles[l][meshlet.triangle_offset] + meshlet.triangle_count * 3);
+			const usize index_bytes = meshlet.triangle_count * 3;
+			u8* dst_indices = array_push_uninit(&export_indices, index_bytes);
+			memcpy(dst_indices, &lod_cluster_triangles[l][meshlet.triangle_offset], index_bytes);
 
 			auto bounds = meshopt_computeMeshletBounds(
 				&lod_cluster_vertices[l][meshlet.vertex_offset],
@@ -431,8 +495,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 				lods[l].vertex_count,
 				sizeof(geometry_vertex));
 
-			cluster.push_back
-			({
+			array_push(&cluster, geom_cluster_format{
 				s32(exp_vcount),
 				meshlet.vertex_count,
 				exp_icount,
@@ -445,7 +508,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 			exp_icount += meshlet.triangle_count * 3;
 		}
 
-		lod.push_back({exp_ccount, lod_cluster_counts[l]});
+		lod[lod_count++] = {exp_ccount, lod_cluster_counts[l]};
 		exp_ccount += lod_cluster_counts[l];
 	}
 
@@ -457,7 +520,7 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 	meta.vertex_count = exp_vcount;
 	meta.index_count = exp_icount;
 	meta.cluster_count = exp_ccount;
-	meta.lod_count = static_cast<u32>(lod.size());
+	meta.lod_count = lod_count;
 	meta.l0_cluster_count = lod_cluster_counts[0];
 	meta.index_width = sizeof(geom_index_format);
 	meta.reserved = 0;
@@ -469,18 +532,24 @@ bool build_geometry_resource(const geometry_input& input, std::vector<u8>& out, 
 	const format::resource_section_input sections[] =
 	{
 		{format::RESOURCE_SECTION_GEOMETRY_META, 0u, bytes_of(&meta, 1)},
-		{format::RESOURCE_SECTION_GEOMETRY_LOD, 0u, bytes_of(lod.data(), lod.size())},
-		{format::RESOURCE_SECTION_GEOMETRY_CLUSTER, 0u, bytes_of(cluster.data(), cluster.size())},
-		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS, 0u, bytes_of(vertex_pos.data(), vertex_pos.size())},
-		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV, 0u, bytes_of(vertex_uv.data(), vertex_uv.size())},
-		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN, 0u, bytes_of(vertex_nor_tan.data(), vertex_nor_tan.size())},
-		{format::RESOURCE_SECTION_GEOMETRY_INDEX, 0u, bytes_of(export_indices.data(), export_indices.size())}
+		{format::RESOURCE_SECTION_GEOMETRY_LOD, 0u, bytes_of(lod, lod_count)},
+		{format::RESOURCE_SECTION_GEOMETRY_CLUSTER, 0u, bytes_of(cluster.data, cluster.len)},
+		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_POS, 0u, bytes_of(vertex_pos.data, vertex_pos.len)},
+		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_UV, 0u, bytes_of(vertex_uv.data, vertex_uv.len)},
+		{format::RESOURCE_SECTION_GEOMETRY_VERTEX_NOR_TAN, 0u, bytes_of(vertex_nor_tan.data, vertex_nor_tan.len)},
+		{format::RESOURCE_SECTION_GEOMETRY_INDEX, 0u, bytes_of(export_indices.data, export_indices.len)}
 	};
 
-	const char* write_error = nullptr;
-	if(!format::write_resource(RESOURCE_TYPE_GEOMETRY, format::geometry_schema_version, sections, out, &write_error))
+	if(!format::write_resource(
+		RESOURCE_TYPE_GEOMETRY,
+		format::geometry_schema_version,
+		sections,
+		arena,
+		out,
+		error))
 	{
-		error = write_error ? write_error : "failed to write geometry resource";
+		if(error && error->len == 0)
+			set_error(error, "failed to write geometry resource");
 		return false;
 	}
 

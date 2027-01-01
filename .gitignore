@@ -1,3 +1,3 @@
 build
 bin
-include/penumbra/config.hpp
+include/penumbra/config.h

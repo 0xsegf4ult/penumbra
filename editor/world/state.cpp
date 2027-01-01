@@ -5,14 +5,12 @@
 #include <world/components/terrain.hpp>
 #include <world/components/lights.hpp>
 #include <penumbra/ecs.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/renderer_material.hpp>
+#include <penumbra/renderer.h>
+#include <penumbra/resource.h>
+#include <penumbra/renderer_material.h>
 #include <penumbra/base.h>
 #include <penumbra/transform.h>
 #include <tracy/Tracy.hpp>
-#include <string>
-#include <cassert>
 
 namespace penumbra
 {
@@ -75,7 +73,7 @@ Mat4f get_entity_world_matrix(ecs::registry& graph, ecs::entity entity)
 		return transform_to_mat4f(tx);
 }
 
-WorldState::WorldState()
+WorldState::WorldState(Arena* arena) : arena{arena}
 {
 	root = spawn("root");
 
@@ -87,8 +85,8 @@ WorldState::WorldState()
 	add_entity_as_child(entities, root, env);
 	entities.emplace<directional_light_component>(env, Vec3f{-0.14f, -0.3f, -0.3f}, Vec3f{0.68f, 0.53f, 0.46f}, 38000.0f);
 
-	env_day = load_envmap("common://kloppenheim");
-	//env_night = load_envmap("hdri/kloppenheim_night");
+	env_day = load_envmap(arena, "common://kloppenheim");
+	//env_night = load_envmap(arena, "hdri/kloppenheim_night");
 	set_night(false);
 }
 
@@ -96,10 +94,10 @@ WorldState::~WorldState()
 {
 }
 
-ecs::entity WorldState::spawn(std::string_view name)
+ecs::entity WorldState::spawn(String name)
 {
 	auto ent = entities.create();
-	entities.emplace<entity_name>(ent, name);
+	entities.emplace<entity_name>(ent, str_push_copy(arena, name));
 	entities.emplace<entity_relationship>(ent);
 	entities.emplace<Transform>(ent);
 	return ent;
@@ -154,8 +152,8 @@ void WorldState::update_entity_subtree(ecs::entity entity, const Mat4f& matrix_w
 
 	if(auto* terr = entities.try_get<terrain_component>(entity))
 	{
-		for(size_t i = 0; i < terr->tiles.size(); i++)
-			renderer_world_update_object(terr->tiles[i], mat4f_mul(matrix_world, terr->tile_local[i]));
+		for(usize i = 0; i < terr->tiles.len; i++)
+			renderer_world_update_object(terr->tiles.data[i], mat4f_mul(matrix_world, terr->tile_local.data[i]));
 	}
 
 	entity_relationship& re = entities.get<entity_relationship>(entity);

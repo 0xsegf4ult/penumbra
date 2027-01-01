@@ -1,26 +1,23 @@
 #pragma once
 
-#include <penumbra/array_proxy.hpp>
-#include <penumbra/audio.hpp>
+#include <penumbra/audio.h>
 #include <penumbra/base.h>
-#include <penumbra/config.hpp>
-#include <penumbra/cmd.hpp>
-#include <penumbra/cvar.hpp>
-#include <penumbra/ecs.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/hash.hpp>
-#include <penumbra/input.hpp>
-#include <penumbra/input_keys.hpp>
+#include <penumbra/config.h>
+#include <penumbra/cmd.h>
+#include <penumbra/cvar.h>
+#include <penumbra/gpu.h>
+#include <penumbra/hash.h>
+#include <penumbra/input.h>
+#include <penumbra/input_keys.h>
 #include <penumbra/log.h>
 #include <penumbra/math.h>
-#include <penumbra/panic.hpp>
-#include <penumbra/physics.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/resource.hpp>
-#include <penumbra/shader.hpp>
-#include <penumbra/ui.hpp>
-#include <penumbra/vfs.hpp>
-#include <penumbra/window.hpp>
+#include <penumbra/physics.h>
+#include <penumbra/renderer.h>
+#include <penumbra/resource.h>
+#include <penumbra/ui.h>
+#include <penumbra/vfs.h>
+#include <penumbra/window.h>
+#include <penumbra/world/manifest.h>
 
 namespace penumbra
 {

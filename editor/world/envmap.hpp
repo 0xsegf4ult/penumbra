@@ -1,7 +1,6 @@
 #pragma once
 
-#include <penumbra/resource.hpp>
-#include <penumbra/vfs.hpp>
+#include <penumbra/resource.h>
 
 namespace penumbra
 {
@@ -13,18 +12,13 @@ struct EnvironmentMap
 	ResourceID prefiltered;
 };
 
-inline EnvironmentMap load_envmap(vfs_path path)
+inline EnvironmentMap load_envmap(Arena* arena, String path)
 {
 	EnvironmentMap res{};
 
-	auto sky_path = vfs_path(path) += "_env";
-	res.sky = resource_manager_load(sky_path);
-
-	auto irr_path = vfs_path(path) += "_irr";
-	res.irradiance = resource_manager_load(irr_path);
-
-	auto spec_path = vfs_path(path) += "_spec";
-	res.prefiltered = resource_manager_load(spec_path);
+	res.sky = resource_manager_load(str_pushf(arena, STR_PRI "_env", STR_FMT(path)));
+	res.irradiance = resource_manager_load(str_pushf(arena, STR_PRI "_irr", STR_FMT(path)));
+	res.prefiltered = resource_manager_load(str_pushf(arena, STR_PRI "_spec", STR_FMT(path)));
 
 	return res;
 }

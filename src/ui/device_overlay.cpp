@@ -1,9 +1,9 @@
-#include <penumbra/ui.hpp>
+#include <penumbra/ui.h>
 #include <penumbra/base.h>
-#include <penumbra/gpu.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/config.hpp>
-#include <penumbra/cvar.hpp>
+#include <penumbra/config.h>
+#include <penumbra/cvar.h>
+#include <penumbra/gpu.h>
+#include <penumbra/renderer.h>
 
 namespace penumbra::ui
 {
@@ -36,7 +36,7 @@ void draw_device_overlay(Vec2u root)
 	ImGui::Text("penumbra git-%s", config::git_hash);
 
 	const auto& gpu_props = gpu_get_properties();
-	ImGui::Text("%s", gpu_props.device_name.c_str());
+	ImGui::TextUnformatted(gpu_props.device_name.data, gpu_props.device_name.data + gpu_props.device_name.len);
 
 	ImColor fps_color = ImColor(20, 220, 20, 255);
 	if(fps < 45.0f)
@@ -54,7 +54,8 @@ void draw_device_overlay(Vec2u root)
 			for(u32 i = 0; i < RENDER_GPU_PASS_COUNT; i++)
 			{
 				const u64 ns = timings.ns[i][1] - timings.ns[i][0];
-				ImGui::Text("%-7s %8.3f ms", render_gpu_pass_name(render_gpu_pass(i)).data(), double(ns) / 1e6);
+				auto passname = render_gpu_pass_name(render_gpu_pass(i));
+				ImGui::Text("%-7.*s %8.3f ms", (int)passname.len, passname.data, double(ns) / 1e6);
 			}
 		}
 	}

@@ -10,15 +10,16 @@ namespace penumbra
 
 struct WorldState;
 
-class ScenegraphView : public Widget
+struct ScenegraphView
 {
-public:
-	ScenegraphView(WorldState* ws);
-	void on_draw() override;
+	Widget widget;
+	WorldState* world{nullptr};
+
+	explicit ScenegraphView(WorldState* ws);
+
+	void on_draw();
 private:
 	bool tree_draw(ecs::entity ent, u32& ctr);
-
-	WorldState* world{nullptr};
 };
 
 }

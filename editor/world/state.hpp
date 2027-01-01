@@ -2,15 +2,14 @@
 
 #include <world/envmap.hpp>
 #include <penumbra/ecs.hpp>
-#include <penumbra/renderer.hpp>
+#include <penumbra/renderer.h>
 #include <penumbra/base.h>
 #include <penumbra/transform.h>
-#include <string>
 
 namespace penumbra
 {
 
-using entity_name = std::string;
+using entity_name = String;
 
 struct entity_relationship
 {
@@ -28,14 +27,15 @@ Mat4f get_entity_world_matrix(ecs::registry& graph, ecs::entity entity);
 
 struct WorldState
 {
-	WorldState();
+	explicit WorldState(Arena* arena);
 	~WorldState();
-	ecs::entity spawn(std::string_view name);
+	ecs::entity spawn(String name);
 	void set_envmap(const EnvironmentMap& envmap);
 	void update_transforms();
 	void update_entity_subtree(ecs::entity entity, const Mat4f& matrix_world);
 	void set_night(bool state);
 
+	Arena* arena;
 	ecs::registry entities;
 	ecs::entity root;
 	ecs::entity selected_entity{ecs::null};

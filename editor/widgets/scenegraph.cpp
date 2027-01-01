@@ -5,13 +5,22 @@
 //#include <world/components/terrain.hpp>
 
 #include <penumbra/ecs.hpp>
-#include <penumbra/ui.hpp>
+#include <penumbra/ui.h>
 #include <penumbra/base.h>
 
 namespace penumbra
 {
 
-ScenegraphView::ScenegraphView(WorldState* ws) : Widget("World"), world{ws} {}
+static void scenegraph_on_draw(Widget* widget, void* userdata)
+{
+	(void)widget;
+	static_cast<ScenegraphView*>(userdata)->on_draw();
+}
+
+ScenegraphView::ScenegraphView(WorldState* ws) : world{ws}
+{
+	widget_init(widget, "World", 0, nullptr, scenegraph_on_draw, this);
+}
 
 void ScenegraphView::on_draw()
 {
@@ -72,7 +81,7 @@ bool ScenegraphView::tree_draw(ecs::entity ent, u32& ctr)
 	if(world->selected_entity == ent)
 		flags |= ImGuiTreeNodeFlags_Selected;
 
-	bool node_open = ImGui::TreeNodeEx(graph.get<entity_name>(ent).c_str(), flags);
+	bool node_open = ImGui::TreeNodeEx(graph.get<entity_name>(ent).data, flags);
 	
 	if(ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::IsItemHovered())
 		world->selected_entity = ent;
@@ -80,7 +89,7 @@ bool ScenegraphView::tree_draw(ecs::entity ent, u32& ctr)
 	if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
 	{
 		ImGui::SetDragDropPayload("drag_and_drop_ecs_entity", &ent, sizeof(ecs::entity));
-		ImGui::Text("%s", graph.get<entity_name>(ent).c_str());
+		ImGui::TextUnformatted(graph.get<entity_name>(ent).data);
 		ImGui::EndDragDropSource();
 	}
 
@@ -94,7 +103,7 @@ bool ScenegraphView::tree_draw(ecs::entity ent, u32& ctr)
 		ImGui::EndDisabled();
 		if(ImGui::MenuItem("Export"))
 		{
-//			export_manifest(*world, ent, vfs_path{"export"} / graph.get<entity_name>(ent));
+//			export_manifest(*world, ent, str_pushf(world->arena, "export/" STR_PRI, STR_FMT(graph.get<entity_name>(ent))));
 		}
 
 		ImGui::EndPopup();

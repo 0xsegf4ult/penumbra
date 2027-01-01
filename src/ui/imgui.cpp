@@ -1,26 +1,25 @@
-#include <penumbra/ui.hpp>
-#include <penumbra/input.hpp>
-#include <penumbra/input_keys.hpp>
-#include <penumbra/window.hpp>
-#include <penumbra/gpu.hpp>
-#include <penumbra/renderer.hpp>
-#include <penumbra/shader.hpp>
+#include <penumbra/ui.h>
+#include <penumbra/input.h>
+#include <penumbra/input_keys.h>
+#include <penumbra/window.h>
+#include <penumbra/gpu.h>
+#include <penumbra/renderer.h>
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
 #include <tracy/Tracy.hpp>
 
-#include <array>
-#include <cstring>
-#include <functional>
-#include <vector>
-
-using std::memcpy;
 
 namespace penumbra
 {
 
 static ImGuiContext* imgui_context = nullptr;
+
+struct imgui_hook
+{
+	imgui_hook_fn fn;
+	void* userdata;
+};
 
 struct imgui_backend_penumbra
 {
@@ -29,7 +28,7 @@ struct imgui_backend_penumbra
 	ImGuiPlatformImeData ime_data;
 	bool ime_dirty{false};
 
-	std::vector<std::function<void()>> hooks;
+	Array<imgui_hook> hooks;
 };
 
 constexpr size_t max_vertices = 65536;
@@ -43,7 +42,7 @@ struct imgui_renderer_penumbra_gpu
 
 	GPUPointer vertex_data;
 	GPUPointer index_data;
-	std::array<GPUPointer, 2> cbuf_matrix;
+	GPUPointer cbuf_matrix[2];
 
 	int frame_index;
 };
@@ -131,8 +130,22 @@ static void imgui_handle_input_event(const input_event_t& event)
 	}
 }
 
-bool imgui_backend_init(window_t window)
+static void* imgui_alloc(usize size, void* userdata)
 {
+	return heap_allocate(size, "ImGui");
+}
+
+static void imgui_free(void* ptr, void* userdata)
+{
+	if(!ptr)
+		return;
+
+	heap_free(ptr);
+}
+
+bool imgui_backend_init(window_t window, Arena* arena)
+{
+	ImGui::SetAllocatorFunctions(imgui_alloc, imgui_free, nullptr);
 	imgui_context = ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
 
@@ -141,7 +154,8 @@ bool imgui_backend_init(window_t window)
 	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 	io.ConfigWindowsResizeFromEdges = true;
 	
-	imgui_backend_penumbra* bd = new imgui_backend_penumbra();
+	imgui_backend_penumbra* bd = arena_push<imgui_backend_penumbra>(arena);
+	bd->hooks = array_init<imgui_hook>(arena, 8);
 	io.BackendPlatformUserData = reinterpret_cast<void*>(bd);
 	io.BackendPlatformName = "imgui_impl_penumbra";
 	
@@ -152,7 +166,7 @@ bool imgui_backend_init(window_t window)
 
 	input_register_listener(imgui_handle_input_event);
 
-	imgui_renderer_penumbra_gpu* rd = new imgui_renderer_penumbra_gpu();
+	imgui_renderer_penumbra_gpu* rd = arena_push<imgui_renderer_penumbra_gpu>(arena);
 	io.BackendRendererUserData = reinterpret_cast<void*>(rd);
 	io.BackendRendererName = "imgui_renderer_penumbra_gpu";
 	io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
@@ -202,12 +216,15 @@ bool imgui_backend_init(window_t window)
 		.dst_alpha_factor = GPU_BLEND_FACTOR_ZERO
 	};
 
-	rd->pso = gpu_create_graphics_pipeline(load_shader("engine://shaders/imgui"),
+	auto scratch = scratch_get();
+	GPUFormat color_targets[] = {GPU_FORMAT_BGRA8_SRGB};
+	rd->pso = gpu_create_graphics_pipeline(gpu_load_shader(scratch.arena, "engine://shaders/imgui"),
 	{		
-		.color_targets = {GPU_FORMAT_BGRA8_SRGB},
+		.color_targets = Slice<const GPUFormat>{color_targets},
 		.blendstate = &alpha_blend
 	});
 	gpu_set_pipeline_debug_name(rd->pso, "imgui");
+	scratch_end(scratch);
 
 	rd->frame_index = 0;
 
@@ -229,14 +246,13 @@ void imgui_backend_shutdown()
 
 	io.BackendRendererName = nullptr;
 	io.BackendRendererUserData = nullptr;
-	delete rd;
 	
 	auto* bd = reinterpret_cast<imgui_backend_penumbra*>(io.BackendPlatformUserData);
 
 	io.BackendPlatformName = nullptr;
 	io.BackendPlatformUserData = nullptr;
 
-	delete bd;
+	bd->hooks.len = 0;
 	ImGui::DestroyContext(imgui_context);
 	imgui_context = nullptr;
 }
@@ -264,8 +280,8 @@ void imgui_backend_render(GPUCommandBuffer cmd, f64 dt)
 
 	{
 		ZoneScopedN("user_hooks");
-		for(auto& hook : bd->hooks)
-			hook();
+		for(usize i = 0; i < bd->hooks.len; i++)
+			bd->hooks[i].fn(bd->hooks[i].userdata);
 	}
 
 	ImGui::Render();
@@ -357,10 +373,10 @@ void imgui_backend_render(GPUCommandBuffer cmd, f64 dt)
 	ImGui::EndFrame();
 }	
 
-void imgui_add_hook(std::function<void()>&& hook)
+void imgui_add_hook(imgui_hook_fn hook, void* userdata)
 {
 	auto* bd = reinterpret_cast<imgui_backend_penumbra*>(ImGui::GetIO().BackendPlatformUserData);
-	bd->hooks.push_back(hook);
+	array_push(&bd->hooks, imgui_hook{hook, userdata});
 }
 
 static constexpr ImGuiKey key_to_imgui_key(keycode_t key)

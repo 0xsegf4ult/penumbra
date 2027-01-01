@@ -2,11 +2,9 @@
 
 #include <penumbra/base.h>
 
-namespace penumbra
-{
+namespace penumbra {
 
-enum keycode_t : u32
-{
+enum keycode_t : u32 {
 	KEY_NONE = 0,
 	KEY_0,
 	KEY_1,

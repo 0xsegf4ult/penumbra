@@ -1,20 +1,14 @@
 #pragma once
 
-#include <penumbra/array_proxy.hpp>
 #include <penumbra/base.h>
-#include <penumbra/gpu.hpp>
+#include <penumbra/gpu.h>
 #include <penumbra/math.h>
-#include <penumbra/resource_id.hpp>
-#include <penumbra/window.hpp>
+#include <penumbra/resource_id.h>
+#include <penumbra/window.h>
 
-#include <functional>
-#include <string_view>
+namespace penumbra {
 
-namespace penumbra
-{
-
-enum render_gpu_pass : u32
-{
+enum render_gpu_pass : u32 {
 	RENDER_GPU_PASS_FRAME,
 	RENDER_GPU_PASS_UPDATE,
 	RENDER_GPU_PASS_CULL,
@@ -27,8 +21,7 @@ enum render_gpu_pass : u32
 	RENDER_GPU_PASS_COUNT
 };
 
-enum render_bucket
-{
+enum render_bucket {
 	RENDER_BUCKET_DEFAULT,
 	RENDER_BUCKET_DOUBLE_SIDED,
 	RENDER_BUCKET_ALPHA_MASKED,
@@ -38,8 +31,7 @@ enum render_bucket
 	RENDER_BUCKET_COUNT
 };
 
-enum render_light_type : u32
-{
+enum render_light_type : u32 {
 	RENDER_LIGHT_TYPE_POINT		= 0,
 	RENDER_LIGHT_TYPE_SPOT 		= 1,
 };
@@ -51,10 +43,8 @@ using renderLightID = u32;
 constexpr u32 RENDER_GPU_PASS_BANK_SIZE = RENDER_GPU_PASS_COUNT * 2;
 constexpr renderViewID RENDER_VIEW_DEFAULT{1};
 
-constexpr std::string_view render_gpu_pass_name(render_gpu_pass pass)
-{
-	switch(pass)
-	{
+constexpr String render_gpu_pass_name(render_gpu_pass pass) {
+	switch(pass) {
 	case RENDER_GPU_PASS_FRAME:		return "frame";
 	case RENDER_GPU_PASS_UPDATE:	return "update";
 	case RENDER_GPU_PASS_CULL:		return "vis_cull";
@@ -68,14 +58,12 @@ constexpr std::string_view render_gpu_pass_name(render_gpu_pass pass)
 	}
 }
 
-struct render_gpu_timings
-{
+struct render_gpu_timings {
 	u32 frame{0u};
 	u64 ns[RENDER_GPU_PASS_COUNT][2]{};
 };
 
-struct render_camera_data
-{
+struct render_camera_data {
 	Mat4f view;
 	Mat4f proj;
 	Vec3f position;
@@ -84,15 +72,13 @@ struct render_camera_data
 	f32 exposure;
 };
 
-struct render_environment_map
-{
+struct render_environment_map {
 	GPUTextureDescriptor sky;
 	GPUTextureDescriptor irradiance;
 	GPUTextureDescriptor prefiltered;
 };
 
-struct render_environment_data
-{
+struct render_environment_data {
 	Vec3f light_direction{0.0f, -1.0f, 0.0f};
 	Vec3f light_color{1.0f, 1.0f, 1.0f};
 	f32 light_intensity{1.0f};
@@ -100,21 +86,18 @@ struct render_environment_data
 	render_environment_map envmap;
 };
 
-struct render_view_desc
-{
+struct render_view_desc {
 	bool is_shadow{false};
 };
 
-struct render_object_desc
-{
+struct render_object_desc {
 	Mat4f transform;
 	ResourceID geometry;
 	ResourceID material{0u};
 	ResourceID skeleton{0u};
 };
 
-struct render_light_desc
-{
+struct render_light_desc {
 	render_light_type type{RENDER_LIGHT_TYPE_POINT};
 	Vec3f position{0.0f, 0.0f, 0.0f};
 	Vec3f direction{0.0f, 0.0f, -1.0f};
@@ -126,17 +109,15 @@ struct render_light_desc
 	bool shadowcast{true};
 };
 
-struct visbuffer_data
-{
+struct visbuffer_data {
 	GPUTextureDescriptor* texture;
 	GPUDevicePointer instances;
 	GPUDevicePointer objects;
 	GPUExtent2D resolution;
 };
 
-using visbuffer_hook = std::function<void(GPUCommandBuffer, visbuffer_data, u32)>;
-
-void renderer_init(window_t wnd);
+typedef void (*visbuffer_hook)(GPUCommandBuffer cmd, visbuffer_data vb, u32 frame);
+void renderer_init(Arena* arena, window_t wnd);
 void renderer_shutdown();
 
 void renderer_next_frame();
@@ -168,7 +149,7 @@ GPUCommandAllocator renderer_utility_allocator();
 
 u64 renderer_utility_submit(GPUCommandBuffer cmd);
 
-void renderer_hook_visbuffer(const visbuffer_hook& hook);
+void renderer_hook_visbuffer(visbuffer_hook hook);
 
 u64 renderer_resource_transfer_syncval();
 

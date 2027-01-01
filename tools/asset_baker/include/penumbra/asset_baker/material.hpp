@@ -3,10 +3,6 @@
 #include <penumbra/base.h>
 #include <penumbra/math.h>
 
-#include <string>
-#include <string_view>
-#include <vector>
-
 namespace penumbra::asset_baker
 {
 
@@ -24,15 +20,16 @@ struct material_desc
 	u32 flags{0u};
 
 	// Texture paths are relative to the material resource file. Empty means no dependency.
-	std::string_view albedo_path{};
-	std::string_view mro_path{};
-	std::string_view normalmap_path{};
-	std::string_view emissive_path{};
+	String albedo_path{};
+	String mro_path{};
+	String normalmap_path{};
+	String emissive_path{};
 };
 
 bool build_material_resource(
+	Arena* arena,
 	const material_desc& desc,
-	std::vector<u8>& out,
-	std::string& error);
+	Slice<u8>* out,
+	String* error = nullptr);
 
 }

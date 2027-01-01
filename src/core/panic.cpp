@@ -1,30 +1,35 @@
-#include <penumbra/log.h>
-#include <penumbra/window.hpp>
+#include <penumbra/base.h>
+#include <penumbra/window.h>
+#include <penumbra/fmt.h>
 
 #include <stdio.h>
-#include <format>
-#include <string>
-#include <exception>
 
 namespace penumbra
 {
 
-[[noreturn]] void panic(std::string_view message)
+[[noreturn]] void panic(const char* fmt, ...)
 {
-	// string_view might point to non null terminated data 
-	std::string msg{message};
-	log_error("%s", msg.c_str());
-	wm_message_box("Fatal error", msg.c_str(), WM_MESSAGE_BOX_ERROR);
-	std::terminate();		
-}
+	char buf[512];
 
+	va_list args;
+	va_start(args, fmt);
+	stbsp_vsnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+
+	fprintf(stderr, "%s", buf);
+	fflush(stderr);
+	wm_message_box("Fatal error", buf, WM_MESSAGE_BOX_ERROR);
+	debug_break();
+}
 
 }
 
 bool penumbra_assert_fail(const char* expr, const char* file, int line)
 {
-	auto msg = std::format("Assertion failed: {}, file {}, line {}\n", expr, file, line);
-	log_error("%s", msg.c_str());
-	penumbra::wm_message_box("Fatal error", msg.c_str(), penumbra::WM_MESSAGE_BOX_ERROR);
+	char buf[512];
+	stbsp_snprintf(buf, (int)sizeof(buf), "Assertion failed: %s, file %s, line %d\n", expr, file, line);
+	fprintf(stderr, "%s", buf);
+	fflush(stderr);
+	penumbra::wm_message_box("Fatal error", buf, penumbra::WM_MESSAGE_BOX_ERROR);
 	return true;
 }

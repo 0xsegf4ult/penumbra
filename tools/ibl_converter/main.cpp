@@ -1,27 +1,17 @@
 #include <penumbra/asset_baker/texture.hpp>
 #include <penumbra/base.h>
-#include <penumbra/resource.hpp>
-#include <penumbra/resource_format.hpp>
-#include <penumbra/format/texture.hpp>
-#include <penumbra/renderer_material.hpp>
-#include <penumbra/gpu.hpp>
+#include <penumbra/resource.h>
+#include <penumbra/resource_format.h>
+#include <penumbra/format/texture.h>
+#include <penumbra/renderer_material.h>
+#include <penumbra/gpu.h>
 #include <penumbra/math.h>
 
 #include <stb_image.h>
 
 #include <ispc_texcomp.h>
 
-#include <iostream>
-#include <fstream>
-#include <vector>
-#include <cmath>
-#include <cstring>
-#include <string>
-#include <filesystem>
-#include <span>
-#include <algorithm>
-
-namespace fs = std::filesystem;
+#include <stdio.h>
 
 namespace penumbra
 {
@@ -41,15 +31,15 @@ namespace penumbra
 
 	Vec3f sample_equirectangular(const float* hdr_data, int width, int height, Vec3f dir)
 	{
-		f32 phi = std::atan2(dir.z, dir.x);
-		f32 theta = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
+		f32 phi = atan2f(dir.z, dir.x);
+		f32 theta = asinf(f32_clamp(dir.y, -1.0f, 1.0f));
 
 		f32 u = (phi + PI) / (2.0f * PI);
 		f32 v = (theta + PI * 0.5f) / PI;
 		v = 1.0f - v; // invert v for stbi top-left origin
 
-		s32 x = std::clamp(static_cast<s32>(u * width), 0, width - 1);
-		s32 y = std::clamp(static_cast<s32>(v * height), 0, height - 1);
+		s32 x = s32_clamp(static_cast<s32>(u * width), 0, width - 1);
+		s32 y = s32_clamp(static_cast<s32>(v * height), 0, height - 1);
 
 		s32 idx = (y * width + x) * 4;
 		return Vec3f{hdr_data[idx], hdr_data[idx + 1], hdr_data[idx + 2]};
@@ -71,15 +61,15 @@ namespace penumbra
 	{
 		f32 a = roughness * roughness;
 		f32 phi = 2.0f * PI * Xi.x;
-		f32 cosTheta = std::sqrt((1.0f - Xi.y) / (1.0f + (a * a - 1.0f) * Xi.y));
-		f32 sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+		f32 cosTheta = sqrtf((1.0f - Xi.y) / (1.0f + (a * a - 1.0f) * Xi.y));
+		f32 sinTheta = sqrtf(f32_max(0.0f, 1.0f - cosTheta * cosTheta));
 
 		Vec3f h;
-		h.x = sinTheta * std::cos(phi);
-		h.y = sinTheta * std::sin(phi);
+		h.x = sinTheta * cosf(phi);
+		h.y = sinTheta * sinf(phi);
 		h.z = cosTheta;
 
-		Vec3f up = std::abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
+		Vec3f up = f32_abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
 		Vec3f tangentX = vec3f_normalize(vec3f_cross(up, normal));
 		Vec3f tangentY = vec3f_cross(normal, tangentX);
 
@@ -92,7 +82,7 @@ namespace penumbra
 	    	if (value >= 65504.0f) return 0x7BFF; // max finite positive FP16
 
 	    	u32 f;
-	    	std::memcpy(&f, &value, sizeof(f));
+	    	memcpy(&f, &value, sizeof(f));
 
 	    	u32 exp  = (f >> 23) & 0xFF;
 	    	u32 mant = f & 0x007FFFFF;
@@ -136,44 +126,68 @@ int main(int argc, char* argv[])
 
 	if(argc < 2)
 	{
-		std::cout << "Usage: ibl_converter <path_to_hdr> [output_prefix]" << std::endl;
+		printf("Usage: ibl_converter <path_to_hdr> [output_prefix]\n");
 		return 1;
 	}
 
-	std::string hdr_path = argv[1];
-	fs::path p(hdr_path);
-	std::string prefix = (argc > 2) ? argv[2] : p.stem().string();
+	const String hdr_string = str_from_cstr(argv[1]);
+	String prefix;
+	if(argc > 2)
+	{
+		prefix = str_from_cstr(argv[2]);
+	}
+	else
+	{
+		usize slash = STR_NPOS;
+		for(usize i = 0; i < hdr_string.len; i++)
+		{
+			if(hdr_string.data[i] == '/')
+				slash = i;
+		}
+		const usize start = slash == STR_NPOS ? 0 : slash + 1;
+		usize dot = STR_NPOS;
+		for(usize i = start; i < hdr_string.len; i++)
+		{
+			if(hdr_string.data[i] == '.')
+				dot = i;
+		}
+		const usize end = dot == STR_NPOS ? hdr_string.len : dot;
+		prefix = str_substr(hdr_string, start, end - start);
+	}
 
-	int width, height, channels;
-	f32* hdr_data = stbi_loadf(hdr_path.c_str(), &width, &height, &channels, 4);
+	int width = 0, height = 0, channels = 0;
+	f32* hdr_data = stbi_loadf(argv[1], &width, &height, &channels, 4);
 	if(!hdr_data)
 	{
-		std::cerr << "Failed to load HDR image: " << hdr_path << std::endl;
+		fprintf(stderr, "Failed to load HDR image: " STR_PRI "\n", STR_FMT(hdr_string));
 		return 1;
 	}
 
-	std::cout << "Loaded HDR: " << width << "x" << height << ", channels=" << channels << std::endl;
+	printf("Loaded HDR: %dx%d, channels=%d\n", width, height, channels);
+
+	Arena arena{};
+	arena_init(&arena, "ibl_converter", 64u * 1024u * 1024u);
 
 	GPUFormat dst_fmt = GPU_FORMAT_BC6H_UFLOAT;
-	bc6h_enc_settings bc6h;
+	bc6h_enc_settings bc6h = {};
 	GetProfile_bc6h_fast(&bc6h);
 
-	auto write_texture = [&](const std::string& filepath,
+	auto write_texture = [&](String filepath,
 	                         format::texture_dimension dimension,
-	                         u32 width,
-	                         u32 height,
+	                         u32 out_width,
+	                         u32 out_height,
 	                         u32 depth,
 	                         u32 mip_count,
 	                         u32 layer_count,
-	                         const std::vector<u8>& encoded_data,
-	                         const std::vector<format::texture_subresource>& subres_desc)
+	                         Slice<const u8> encoded_data,
+	                         Slice<const format::texture_subresource> subres_desc)
 	{
 		const asset_baker::texture_data_desc desc
 		{
 			.format = dst_fmt,
 			.dimension = dimension,
-			.width = width,
-			.height = height,
+			.width = out_width,
+			.height = out_height,
 			.depth = depth,
 			.mip_count = mip_count,
 			.layer_count = layer_count,
@@ -181,28 +195,29 @@ int main(int argc, char* argv[])
 			.subresources = subres_desc
 		};
 
-		std::string error;
-		if(!asset_baker::write_texture_asset(filepath, desc, error))
-			std::cerr << "Failed to write texture asset " << filepath << ": " << error << std::endl;
+		String error{};
+		if(!asset_baker::write_texture_asset(&arena, filepath, desc, &error))
+			fprintf(stderr, "Failed to write texture asset " STR_PRI ": " STR_PRI "\n", STR_FMT(filepath), STR_FMT(error));
 	};
+
+	u16* face_floats = arena_push<u16>(&arena, 512u * 512u * 4u);
 
 	// ==========================================
 	// 1. Env Map (Skybox Cubemap) - hdriname_env
 	// ==========================================
 	u32 env_res = 512;
 	u32 env_mips = asset_baker::texture_mip_levels(env_res, env_res);
-	std::cout << "Generating Env Map (" << env_res << "x" << env_res << ", mips=" << env_mips << ")..." << std::endl;
+	printf("Generating Env Map (%ux%u, mips=%u)...\n", env_res, env_res, env_mips);
 
-	std::vector<format::texture_subresource> env_subres;
-	std::vector<u8> env_pixels_all;
+	Array<format::texture_subresource> env_subres = array_init<format::texture_subresource>(&arena, env_mips * 6u);
+	Array<u8> env_pixels_all = array_init<u8>(&arena, 2u * 1024u * 1024u);
 	u32 env_data_offset = 0;
 
 	for(u32 level = 0; level < env_mips; level++)
 	{
-		u32 cur_res = std::max(4u, env_res >> level);
+		u32 cur_res = u32_max(4u, env_res >> level);
 		for(u32 layer = 0; layer < 6; layer++)
 		{
-			std::vector<u16> face_floats(cur_res * cur_res * 4);
 			for(u32 y = 0; y < cur_res; y++)
 			{
 				f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
@@ -211,7 +226,7 @@ int main(int argc, char* argv[])
 					f32 u = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(cur_res) * 2.0f - 1.0f;
 					Vec3f dir = cubemap_face_dir(layer, u, v);
 					Vec3f rgb = sample_equirectangular(hdr_data, width, height, dir);
-					int idx = (y * cur_res + x) * 4;
+					usize idx = (static_cast<usize>(y) * cur_res + x) * 4;
 					face_floats[idx + 0] = float_to_half(rgb.x);
 					face_floats[idx + 1] = float_to_half(rgb.y);
 					face_floats[idx + 2] = float_to_half(rgb.z);
@@ -223,44 +238,43 @@ int main(int argc, char* argv[])
 			surface.width = static_cast<s32>(cur_res);
 			surface.height = static_cast<s32>(cur_res);
 			surface.stride = surface.width * 8;
-			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
+			surface.ptr = reinterpret_cast<u8*>(face_floats);
 
 			u32 size_bytes = gpu_format_size(dst_fmt, cur_res, cur_res, 1u);
-			env_subres.push_back(format::texture_subresource{
-				.mip = level,
-				.layer = layer,
-				.width = cur_res,
-				.height = cur_res,
-				.depth = 1u,
-				.reserved = 0u,
-				.offset = env_data_offset,
-				.size = size_bytes
-			});
+			format::texture_subresource sub{};
+			sub.mip = level;
+			sub.layer = layer;
+			sub.width = cur_res;
+			sub.height = cur_res;
+			sub.depth = 1u;
+			sub.reserved = 0u;
+			sub.offset = env_data_offset;
+			sub.size = size_bytes;
+			array_push(&env_subres, sub);
 
-			usize old_size = env_pixels_all.size();
-			env_pixels_all.resize(old_size + size_bytes);
-			CompressBlocksBC6H(&surface, env_pixels_all.data() + env_data_offset, &bc6h);
+			u8* dst = array_push_uninit(&env_pixels_all, size_bytes);
+			CompressBlocksBC6H(&surface, dst, &bc6h);
 			env_data_offset += size_bytes;
 		}
 	}
 
-	std::string env_out = prefix + "_env";
-	write_texture(env_out, format::texture_dimension::cube, env_res, env_res, 1u, env_mips, 6u, env_pixels_all, env_subres);
-	std::cout << "Wrote " << env_out << std::endl;
+	String env_out = str_pushf(&arena, STR_PRI "_env", STR_FMT(prefix));
+	write_texture(env_out, format::texture_dimension::cube, env_res, env_res, 1u, env_mips, 6u,
+		{env_pixels_all.data, env_pixels_all.len}, {env_subres.data, env_subres.len});
+	printf("Wrote " STR_PRI "\n", STR_FMT(env_out));
 
 	// ==========================================
 	// 2. Diffuse Irradiance Cubemap - hdriname_irr
 	// ==========================================
 	u32 irr_res = 32;
-	std::cout << "Generating Diffuse Irradiance Map (" << irr_res << "x" << irr_res << ")..." << std::endl;
+	printf("Generating Diffuse Irradiance Map (%ux%u)...\n", irr_res, irr_res);
 
-	std::vector<format::texture_subresource> irr_subres;
-	std::vector<u8> irr_pixels_all;
+	Array<format::texture_subresource> irr_subres = array_init<format::texture_subresource>(&arena, 6u);
+	Array<u8> irr_pixels_all = array_init<u8>(&arena, 6u * 4096u);
 	u32 irr_data_offset = 0;
 
 	for(u32 layer = 0; layer < 6; layer++)
 	{
-		std::vector<u16> face_floats(irr_res * irr_res * 4);
 		for(u32 y = 0; y < irr_res; y++)
 		{
 			f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(irr_res) * 2.0f - 1.0f;
@@ -271,7 +285,7 @@ int main(int argc, char* argv[])
 
 				Vec3f irradiance{0.0f, 0.0f, 0.0f};
 
-				Vec3f up = std::abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
+				Vec3f up = f32_abs(normal.z) < 0.999f ? Vec3f{0.0f, 0.0f, 1.0f} : Vec3f{1.0f, 0.0f, 0.0f};
 				Vec3f right = vec3f_normalize(vec3f_cross(up, normal));
 				up = vec3f_cross(normal, right);
 
@@ -283,20 +297,20 @@ int main(int argc, char* argv[])
 					for(f32 theta = 0.0f; theta < 0.5f * PI; theta += sample_delta)
 					{
 						Vec3f tangent_sample = {
-							std::sin(theta) * std::cos(phi),
-							std::sin(theta) * std::sin(phi),
-							std::cos(theta)
+							sinf(theta) * cosf(phi),
+							sinf(theta) * sinf(phi),
+							cosf(theta)
 						};
 						Vec3f sample_dir = right * tangent_sample.x + up * tangent_sample.y + normal * tangent_sample.z;
 
 						Vec3f sample_color = sample_equirectangular(hdr_data, width, height, vec3f_normalize(sample_dir));
-						irradiance = irradiance + sample_color * std::cos(theta) * std::sin(theta);
+						irradiance = irradiance + sample_color * cosf(theta) * sinf(theta);
 						nr_samples += 1.0f;
 					}
 				}
 				irradiance = irradiance * (PI * 0.5f / nr_samples);
 
-				int idx = (y * irr_res + x) * 4;
+				usize idx = (static_cast<usize>(y) * irr_res + x) * 4;
 				face_floats[idx + 0] = float_to_half(irradiance.x);
 				face_floats[idx + 1] = float_to_half(irradiance.y);
 				face_floats[idx + 2] = float_to_half(irradiance.z);
@@ -308,49 +322,48 @@ int main(int argc, char* argv[])
 		surface.width = static_cast<s32>(irr_res);
 		surface.height = static_cast<s32>(irr_res);
 		surface.stride = surface.width * 8;
-		surface.ptr = reinterpret_cast<u8*>(face_floats.data());
+		surface.ptr = reinterpret_cast<u8*>(face_floats);
 
 		u32 size_bytes = gpu_format_size(dst_fmt, irr_res, irr_res, 1u);
-		irr_subres.push_back(format::texture_subresource{
-			.mip = 0u,
-			.layer = layer,
-			.width = irr_res,
-			.height = irr_res,
-			.depth = 1u,
-			.reserved = 0u,
-			.offset = irr_data_offset,
-			.size = size_bytes
-		});
+		format::texture_subresource sub{};
+		sub.mip = 0u;
+		sub.layer = layer;
+		sub.width = irr_res;
+		sub.height = irr_res;
+		sub.depth = 1u;
+		sub.reserved = 0u;
+		sub.offset = irr_data_offset;
+		sub.size = size_bytes;
+		array_push(&irr_subres, sub);
 
-		usize old_size = irr_pixels_all.size();
-		irr_pixels_all.resize(old_size + size_bytes);
-		CompressBlocksBC6H(&surface, irr_pixels_all.data() + irr_data_offset, &bc6h);
+		u8* dst = array_push_uninit(&irr_pixels_all, size_bytes);
+		CompressBlocksBC6H(&surface, dst, &bc6h);
 		irr_data_offset += size_bytes;
 	}
 
-	std::string irr_out = prefix + "_irr";
-	write_texture(irr_out, format::texture_dimension::cube, irr_res, irr_res, 1u, 1u, 6u, irr_pixels_all, irr_subres);
-	std::cout << "Wrote " << irr_out << std::endl;
+	String irr_out = str_pushf(&arena, STR_PRI "_irr", STR_FMT(prefix));
+	write_texture(irr_out, format::texture_dimension::cube, irr_res, irr_res, 1u, 1u, 6u,
+		{irr_pixels_all.data, irr_pixels_all.len}, {irr_subres.data, irr_subres.len});
+	printf("Wrote " STR_PRI "\n", STR_FMT(irr_out));
 
 	// ==========================================
 	// 3. Specular Prefiltered Cubemap - hdriname_spec
 	// ==========================================
 	u32 spec_res = 128;
 	u32 spec_mips = asset_baker::texture_mip_levels(spec_res, spec_res);
-	std::cout << "Generating Specular Prefiltered Map (" << spec_res << "x" << spec_res << ", mips=" << spec_mips << ")..." << std::endl;
+	printf("Generating Specular Prefiltered Map (%ux%u, mips=%u)...\n", spec_res, spec_res, spec_mips);
 
-	std::vector<format::texture_subresource> spec_subres;
-	std::vector<u8> spec_pixels_all;
+	Array<format::texture_subresource> spec_subres = array_init<format::texture_subresource>(&arena, spec_mips * 6u);
+	Array<u8> spec_pixels_all = array_init<u8>(&arena, 512u * 1024u);
 	u32 spec_data_offset = 0;
 
 	for(u32 level = 0; level < spec_mips; level++)
 	{
-		u32 cur_res = std::max(4u, spec_res >> level);
+		u32 cur_res = u32_max(4u, spec_res >> level);
 		f32 roughness = static_cast<f32>(level) / static_cast<f32>(spec_mips - 1);
 
 		for(u32 layer = 0; layer < 6; layer++)
 		{
-			std::vector<u16> face_floats(cur_res * cur_res * 4);
 			const u32 SAMPLE_COUNT = 256;
 
 			for(u32 y = 0; y < cur_res; y++)
@@ -372,7 +385,7 @@ int main(int argc, char* argv[])
 						Vec3f H = importance_sample_ggx(Xi, roughness, N);
 						Vec3f L = vec3f_normalize(H * (2.0f * vec3f_dot(V, H)) - V);
 
-						f32 dotNL = std::max(vec3f_dot(N, L), 0.0f);
+						f32 dotNL = f32_max(vec3f_dot(N, L), 0.0f);
 						if(dotNL > 0.0f)
 						{
 							Vec3f sample_color = sample_equirectangular(hdr_data, width, height, L);
@@ -386,7 +399,7 @@ int main(int argc, char* argv[])
 						prefiltered_color = prefiltered_color / total_weight;
 					}
 
-					int idx = (y * cur_res + x) * 4;
+					usize idx = (static_cast<usize>(y) * cur_res + x) * 4;
 					face_floats[idx + 0] = float_to_half(prefiltered_color.x);
 					face_floats[idx + 1] = float_to_half(prefiltered_color.y);
 					face_floats[idx + 2] = float_to_half(prefiltered_color.z);
@@ -398,32 +411,33 @@ int main(int argc, char* argv[])
 			surface.width = static_cast<s32>(cur_res);
 			surface.height = static_cast<s32>(cur_res);
 			surface.stride = surface.width * 8;
-			surface.ptr = reinterpret_cast<u8*>(face_floats.data());
+			surface.ptr = reinterpret_cast<u8*>(face_floats);
 
 			u32 size_bytes = gpu_format_size(dst_fmt, cur_res, cur_res, 1u);
-			spec_subres.push_back(format::texture_subresource{
-				.mip = level,
-				.layer = static_cast<u32>(layer),
-				.width = cur_res,
-				.height = cur_res,
-				.depth = 1u,
-				.reserved = 0u,
-				.offset = spec_data_offset,
-				.size = size_bytes
-			});
+			format::texture_subresource sub{};
+			sub.mip = level;
+			sub.layer = static_cast<u32>(layer);
+			sub.width = cur_res;
+			sub.height = cur_res;
+			sub.depth = 1u;
+			sub.reserved = 0u;
+			sub.offset = spec_data_offset;
+			sub.size = size_bytes;
+			array_push(&spec_subres, sub);
 
-			usize old_size = spec_pixels_all.size();
-			spec_pixels_all.resize(old_size + size_bytes);
-			CompressBlocksBC6H(&surface, spec_pixels_all.data() + spec_data_offset, &bc6h);
+			u8* dst = array_push_uninit(&spec_pixels_all, size_bytes);
+			CompressBlocksBC6H(&surface, dst, &bc6h);
 			spec_data_offset += size_bytes;
 		}
 	}
 
-	std::string spec_out = prefix + "_spec";
-	write_texture(spec_out, format::texture_dimension::cube, spec_res, spec_res, 1u, spec_mips, 6u, spec_pixels_all, spec_subres);
-	std::cout << "Wrote " << spec_out << std::endl;
+	String spec_out = str_pushf(&arena, STR_PRI "_spec", STR_FMT(prefix));
+	write_texture(spec_out, format::texture_dimension::cube, spec_res, spec_res, 1u, spec_mips, 6u,
+		{spec_pixels_all.data, spec_pixels_all.len}, {spec_subres.data, spec_subres.len});
+	printf("Wrote " STR_PRI "\n", STR_FMT(spec_out));
 
 	stbi_image_free(hdr_data);
-	std::cout << "All IBL cubemaps successfully generated and exported!" << std::endl;
+	arena_free(&arena);
+	printf("All IBL cubemaps successfully generated and exported!\n");
 	return 0;
 }
